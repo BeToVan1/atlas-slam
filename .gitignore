@@ -1,0 +1,8 @@
+build/
+.vs/
+*.exe
+*.obj
+*.ply
+*.db
+recordings/
+.env
