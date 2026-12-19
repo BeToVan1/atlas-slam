@@ -1,0 +1,101 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ATLAS · Sensor lab</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1260px;background:#09131d;color:#eaf4fc;font:15px system-ui;padding:2vw}
+header,nav,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}strong{letter-spacing:4px;color:#64e1c4}h1{font-size:21px;font-weight:550;margin:0 auto 0 10px}
+button{background:#1c3042;border:1px solid #345169;color:inherit;padding:8px 13px;border-radius:7px;cursor:pointer;font:inherit}button:hover,button.active{color:#80ffe4;border-color:#64e1c4}
+.grid,.controls{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:18px 0}.controls{grid-template-columns:repeat(3,1fr)}
+article,section{background:#102131;border-radius:12px;padding:15px}canvas{display:block;width:100%;aspect-ratio:1.65;touch-action:none;cursor:grab}
+small,output,footer{color:#a6bfd1;font:13px/1.6 system-ui}output{font-variant-numeric:tabular-nums;color:#fff}
+label output,.row output{margin-left:auto}input{accent-color:#64e1c4}input[type=range]{width:100%}.row input[type=range]{flex:1;min-width:100px}
+footer{margin-top:12px}b{color:#72e2d1}.warm{color:#ffb271}
+@media(max-width:760px){.grid,.controls{grid-template-columns:1fr}body{padding:12px}header{gap:14px}}
+</style>
+<header><strong>ATLAS</strong><h1>Sensor lab</h1><nav id="presets"></nav></header>
+<div class="grid">
+<article><b>01 &nbsp; True pose & depth</b><canvas id="left"></canvas><small id="leftN"></small></article>
+<article><b class="warm">02 &nbsp; Reconstructed map</b><canvas id="right"></canvas><small id="rightN"></small></article></div>
+<section>
+<div class="row"><button id="play">Replay</button><input id="frame" aria-label="Frame" type="range" min="1" max="36" value="36"><output id="step"></output><button id="view">Orbit view</button></div>
+<div class="controls">
+<label>Depth noise σ <output id="sigmaVal"></output><input id="sigma" type="range" min="0" max="10" value="2" step=".5"></label>
+<label>X drift per step <output id="dxVal"></output><input id="dx" type="range" min="0" max="3" value="1" step=".1"></label>
+<label>Yaw drift per step <output id="dyVal"></output><input id="dy" type="range" min="0" max=".6" value=".2" step=".05"></label>
+</div>
+<div class="row"><label><input type="checkbox" id="filter"> Average points in 10 cm voxels</label><output id="error"></output></div>
+</section>
+<footer>Drag either map to rotate both. The line traces the camera path. Faint dots show the floor and ceiling. Point error is 3D RMS displacement from the clean samples before filtering. These are illustrative errors, not camera specifications.</footer>
+<script>
+const $=id=>document.getElementById(id), poses=POSE_DATA;
+const data=new Float64Array(Uint8Array.from(atob("SAMPLES"),c=>c.charCodeAt(0)).buffer);
+const rad=Math.PI/180, N=3072;
+function simulate(n,sigma,dx,dy){
+ const points=new Float64Array(n*N*3), path=[];
+ for(let i=0;i<n;i++){
+  const [x,y,z,yaw]=poses[i], a=(yaw+i*dy)*rad,c=Math.cos(a),s=Math.sin(a);
+  path.push([x+i*dx,y,z]);
+  for(let j=0;j<N;j++){
+   const k=i*N+j, d=data[2*k]+sigma*data[2*k+1];
+   const u=(j%64-32)/40, v=(24-Math.floor(j/64))/40;
+   points[3*k]=x+i*dx+d*(u*c+s);
+   points[3*k+1]=y+d*v;
+   points[3*k+2]=z+d*(c-u*s);
+  }
+ }
+ return {points,path};
+}
+function voxel(p){
+ const cells=new Map();
+ for(let i=0;i<p.length;i+=3){
+  const key=Math.floor(p[i]/.1)+','+Math.floor(p[i+1]/.1)+','+Math.floor(p[i+2]/.1);
+  if(!cells.has(key))cells.set(key,[0,0,0,0]);
+  const v=cells.get(key);v[0]+=p[i];v[1]+=p[i+1];v[2]+=p[i+2];v[3]++;
+ }
+ const out=[];for(const [x,y,z,n] of cells.values())out.push(x/n,y/n,z/n);return out;
+}
+let turn=0,tilt=Math.PI/2;
+function draw(canvas,p,path,color){
+ const w=canvas.width=1000,h=canvas.height=610,ctx=canvas.getContext('2d');
+ const a=Math.cos(turn),b=Math.sin(turn),c=Math.cos(tilt),d=Math.sin(tilt);
+ const X=(x,z)=>w/2+89*(a*x+b*z),Y=(x,y,z)=>h/2-89*((a*z-b*x)*d+(y-1.4)*c);
+ ctx.fillStyle=color;
+ for(let i=0;i<p.length;i+=3){
+  const x=p[i],y=p[i+1],z=p[i+2];
+  ctx.globalAlpha=y<.18||y>2.62 ? .065 : .65;
+  ctx.fillRect(X(x,z),Y(x,y,z),3,3);
+ }
+ ctx.globalAlpha=1;ctx.strokeStyle='#fff';ctx.fillStyle='#fff';ctx.lineWidth=2;ctx.beginPath();
+ for(const [x,y,z] of path)ctx.lineTo(X(x,z),Y(x,y,z));
+ ctx.stroke();const [x,y,z]=path.at(-1);ctx.beginPath();ctx.arc(X(x,z),Y(x,y,z),6,0,7);ctx.fill();
+}
+let clean,scan,shown;
+function paint(){draw($('left'),clean.points,clean.path,'#64e1c4');draw($('right'),shown,scan.path,'#ffae67')}
+function refresh(){
+ const n=+$('frame').value,s=+$('sigma').value,x=+$('dx').value,y=+$('dy').value;
+ clean=simulate(n,0,0,0);scan=simulate(n,s/100,x/100,y);
+ let sum=0;for(let i=0;i<scan.points.length;i++)sum+=(scan.points[i]-clean.points[i])**2;
+ shown=$('filter').checked?voxel(scan.points):scan.points;
+ $('step').textContent='Frame '+n+' / 36';
+ $('sigmaVal').textContent=s+' cm';$('dxVal').textContent=x+' cm';$('dyVal').textContent=y+'°';
+ $('leftN').textContent=(n*N).toLocaleString()+' measurements';
+ $('rightN').textContent=(shown.length/3).toLocaleString()+' points · '+(100*Math.sqrt(sum/(n*N))).toFixed(1)+' cm RMS error';
+ $('error').textContent='Pose error   +'+((n-1)*x).toFixed(1)+' cm X   /   +'+((n-1)*y).toFixed(2)+'° yaw';
+ paint();
+}
+for(const [name,values] of Object.entries({Clean:[0,0,0],Noise:[4,0,0],Position:[0,1,0],Yaw:[0,0,.2],Combined:[2,1,.2]})){
+ const btn=document.createElement('button');btn.textContent=name;
+ btn.onclick=()=>{['sigma','dx','dy'].forEach((id,i)=>$(id).value=values[i]);$('filter').checked=false;refresh()};
+ $('presets').append(btn);
+}
+let timer,drag;
+function pause(){clearInterval(timer);timer=null;$('play').textContent='Replay'}
+$('play').onclick=()=>{if(timer)return pause();if(+$('frame').value===36)$('frame').value=1;refresh();$('play').textContent='Pause';timer=setInterval(()=>{$('frame').stepUp();refresh();if(+$('frame').value===36)pause()},330)};
+document.querySelectorAll('input').forEach(input=>input.oninput=()=>{if(input.id==='frame')pause();refresh()});
+$('view').onclick=()=>{turn=tilt>1.5?-.55:0;tilt=turn ? .64 : Math.PI/2;$('view').textContent=turn?'Top view':'Orbit view';paint()};
+for(const canvas of document.querySelectorAll('canvas')){
+ canvas.onpointerdown=e=>{drag=e;canvas.setPointerCapture(e.pointerId)};
+ canvas.onlostpointercapture=()=>drag=null;
+ canvas.onpointermove=e=>{if(drag){turn+=(e.clientX-drag.clientX)*.01;tilt=Math.min(Math.PI/2,Math.max(-1.5,tilt+(e.clientY-drag.clientY)*.01));drag=e;$('view').textContent='Top view';paint()}};
+}
+refresh();
+</script></html>

@@ -1,4 +1,8 @@
 #include <algorithm>
+#include <random>
+#include <map>
+#include <tuple>
+#include <iomanip>
 #include <limits>
 #include <string>
 #include <cmath>
@@ -134,14 +138,67 @@ double nearestDepth(Point eye, Point ray) {
     return depth;
 }
 
+struct Errors {
+    double depthSigma;   // meters
+    double xPerStep;     // meters per frame transition
+    double yawPerStep;   // degrees per frame transition
+};
+
+Camera estimate(Camera truth, int step, Errors errors) {
+    truth.x += step * errors.xPerStep;
+    truth.yawDegrees += step * errors.yawPerStep;
+    return truth;
+}
+
+struct Cell {
+    Point sum{};
+    int count = 0;
+};
+
+std::vector<Point> voxelFilter(const std::vector<Point>& points, double side) {
+    std::map<std::tuple<int, int, int>, Cell> cells;
+    auto index = [side](double value) { return int(std::floor(value / side)); };
+    for (Point p : points) {
+        Cell& cell = cells[{index(p.x), index(p.y), index(p.z)}];
+        cell.sum.x += p.x;
+        cell.sum.y += p.y;
+        cell.sum.z += p.z;
+        ++cell.count;
+    }
+    std::vector<Point> result;
+    for (const auto& [key, cell] : cells) {
+        result.push_back({cell.sum.x / cell.count, cell.sum.y / cell.count,
+                          cell.sum.z / cell.count});
+    }
+    return result;
+}
+
+bool checkErrors() {
+    const Camera start{0, 0};
+    const Errors errors{.02, .01, .2};
+    const Camera end = estimate(start, 35, errors);
+    const auto cells = voxelFilter({{-.01,0,0},{.01,0,0},{.03,0,0}}, .1);
+    return start.x == 0 && estimate(start, 0, errors).x == 0 &&
+           std::abs(end.x - .35) < 1e-9 && end.yawDegrees == 7 &&
+           cells.size() == 2 && std::abs(cells[1].x - .02) < 1e-9;
+}
+
 bool walkRoom() {
+    const Errors errors{.02, .01, .2};
+    std::mt19937 rng(42);
+    std::normal_distribution<double> gaussian(0.0, 1.0);
+    std::vector<Point> distorted;
+    std::ofstream samples("depth.csv");
+    samples << std::setprecision(10);
     std::ofstream poses("poses.csv");
+    poses << std::setprecision(12);
     std::vector<Point> map;
     for (int i = 0; i < 36; ++i) {
         const double angle = i * 10.0 * std::acos(-1.0) / 180.0;
         const double x = 2.1 * std::sin(angle), z = -1.25 * std::cos(angle);
         const double yaw = std::atan2(-x, -z) * 180.0 / std::acos(-1.0);
         const Camera camera{x, yaw, 1.35, z};
+        const Camera estimated = estimate(camera, i, errors);
         poses << x << ',' << camera.y << ',' << z << ',' << yaw << '\n';
         for (int row = 0; row < 480; row += 10) {
             for (int col = 0; col < 640; col += 10) {
@@ -149,11 +206,18 @@ bool walkRoom() {
                 const double depth = nearestDepth({x, camera.y, z}, ray);
                 if (!std::isfinite(depth)) return false;
                 map.push_back(toWorld(makePoint(col, row, depth), camera));
+                const double noise = gaussian(rng);
+                samples << depth << ',' << noise << '\n';
+                const double measured = depth + errors.depthSigma * noise;
+                distorted.push_back(toWorld(makePoint(col, row, measured), estimated));
             }
         }
     }
     poses.close();
-    return poses.good() && saveCloud("room.ply", map);
+    samples.close();
+    return poses.good() && samples.good() && saveCloud("room.ply", map) &&
+           saveCloud("distorted.ply", distorted) &&
+           saveCloud("filtered.ply", voxelFilter(distorted, .10));
 }
 
 bool checkRoom() {
@@ -170,6 +234,7 @@ bool checkRoom() {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--check-room") return checkRoom() ? 0 : 1;
+    if (argc == 2 && std::string(argv[1]) == "--check-errors") return checkErrors() ? 0 : 1;
     if (!walkRoom()) return 1;
     const std::vector<Camera> slide = {{-0.6, 0}, {0, 0}, {0.6, 0}};
     const std::vector<Camera> turn = {{0, -20}, {0, 0}, {0, 20}};
