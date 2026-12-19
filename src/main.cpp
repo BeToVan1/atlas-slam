@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <limits>
+#include <string>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -20,6 +23,7 @@ Point makePoint(int column, int row, double depthMeters) {
 struct Camera {
     double x;
     double yawDegrees;  // Positive turns right, toward world +X.
+    double y = 0, z = 0;
 };
 
 Point rotateYaw(Point local, double degrees) {
@@ -34,6 +38,8 @@ Point rotateYaw(Point local, double degrees) {
 Point toWorld(Point local, Camera camera) {
     Point world = rotateYaw(local, camera.yawDegrees);
     world.x += camera.x;
+    world.y += camera.y;
+    world.z += camera.z;
     return world;
 }
 
@@ -81,7 +87,90 @@ bool scan(const std::vector<Camera>& cameras, const char* rawPath, const char* a
     return saveCloud(rawPath, raw) && saveCloud(alignedPath, aligned);
 }
 
-int main() {
+struct Box {
+    Point low, high;
+};
+
+constexpr double miss = std::numeric_limits<double>::infinity();
+
+// Restrict the ray to the interval between two parallel faces.
+bool clip(double origin, double direction, double low, double high,
+          double& enter, double& leave) {
+    if (std::abs(direction) < 1e-10) return low <= origin && origin <= high;
+    double a = (low - origin) / direction;
+    double b = (high - origin) / direction;
+    if (a > b) std::swap(a, b);
+    enter = std::max(enter, a);
+    leave = std::min(leave, b);
+    return enter <= leave;
+}
+
+double hitDepth(Point eye, Point ray, Box box) {
+    double enter = -miss, leave = miss;
+    if (!clip(eye.x, ray.x, box.low.x, box.high.x, enter, leave) ||
+        !clip(eye.y, ray.y, box.low.y, box.high.y, enter, leave) ||
+        !clip(eye.z, ray.z, box.low.z, box.high.z, enter, leave)) return miss;
+    if (leave <= 0) return miss;
+    return enter > 0 ? enter : leave;  // Inside the room we see the exit face.
+}
+
+const std::vector<Box> room = {
+    {{-3, 0, -2.5}, {3, 2.8, 2.5}},          // Room shell
+    {{1.25, 0, 1.85}, {2.65, 2.1, 2.45}},    // Cabinet
+    {{-2.8, .70, 1.6}, {-1, .8, 2.35}},      // Desk
+    {{-2.8, 0, 1.6}, {-2.7, .7, 2.35}},
+    {{-1.1, 0, 1.6}, {-1, .7, 2.35}},
+    {{-2.3, .8, 2}, {-1.5, 1.35, 2.1}},      // Monitor
+    {{-.85, .75, -.5}, {.85, .85, .5}},       // Table
+    {{-.8, 0, -.45}, {-.7, .75, -.35}},
+    {{.7, 0, -.45}, {.8, .75, -.35}},
+    {{-.8, 0, .35}, {-.7, .75, .45}},
+    {{.7, 0, .35}, {.8, .75, .45}}
+};
+
+double nearestDepth(Point eye, Point ray) {
+    double depth = miss;
+    for (const Box& box : room) depth = std::min(depth, hitDepth(eye, ray, box));
+    return depth;
+}
+
+bool walkRoom() {
+    std::ofstream poses("poses.csv");
+    std::vector<Point> map;
+    for (int i = 0; i < 36; ++i) {
+        const double angle = i * 10.0 * std::acos(-1.0) / 180.0;
+        const double x = 2.1 * std::sin(angle), z = -1.25 * std::cos(angle);
+        const double yaw = std::atan2(-x, -z) * 180.0 / std::acos(-1.0);
+        const Camera camera{x, yaw, 1.35, z};
+        poses << x << ',' << camera.y << ',' << z << ',' << yaw << '\n';
+        for (int row = 0; row < 480; row += 10) {
+            for (int col = 0; col < 640; col += 10) {
+                const Point ray = rotateYaw(makePoint(col, row, 1), yaw);
+                const double depth = nearestDepth({x, camera.y, z}, ray);
+                if (!std::isfinite(depth)) return false;
+                map.push_back(toWorld(makePoint(col, row, depth), camera));
+            }
+        }
+    }
+    poses.close();
+    return poses.good() && saveCloud("room.ply", map);
+}
+
+bool checkRoom() {
+    // Same direction, different positions: cabinet blocks the wall only on the right.
+    const Point forward{0, 0, 1};
+    const Point right = rotateYaw(forward, 90);
+    const Point world = toWorld(forward, {1, 90, 1.35, -1});
+    return nearestDepth({2, 1.35, 0}, forward) == 1.85 &&
+           nearestDepth({0, 1.35, 0}, forward) == 2.5 &&
+           nearestDepth({1, 1.35, 0}, right) == 2 &&
+           nearestDepth({0, 1.35, 0}, {0, -1, 0}) == 1.35 - .85 &&
+           world.x == 2 && world.y == 1.35 && std::abs(world.z + 1) < 1e-9;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--check-room") return checkRoom() ? 0 : 1;
+    if (!walkRoom()) return 1;
     const std::vector<Camera> slide = {{-0.6, 0}, {0, 0}, {0.6, 0}};
     const std::vector<Camera> turn = {{0, -20}, {0, 0}, {0, 20}};
     if (!scan(slide, "raw.ply", "aligned.ply")) return 1;
