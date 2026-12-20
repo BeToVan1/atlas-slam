@@ -1,3 +1,5 @@
+#include "simulated_camera.hpp"
+#include <memory>
 #include <algorithm>
 #include <random>
 #include <map>
@@ -10,44 +12,7 @@
 #include <iostream>
 #include <vector>
 
-struct Point {
-    double x, y, z;
-};
-
-Point makePoint(int column, int row, double depthMeters) {
-    constexpr int centerX = 320;
-    constexpr int centerY = 240;
-    constexpr double focalPixels = 400.0;
-
-    const double x = (column - centerX) * depthMeters / focalPixels;
-    const double y = (centerY - row) * depthMeters / focalPixels;
-    return {x, y, depthMeters};
-}
-
-struct Camera {
-    double x;
-    double yawDegrees;  // Positive turns right, toward world +X.
-    double y = 0, z = 0;
-};
-
-Point rotateYaw(Point local, double degrees) {
-    const double radians = degrees * std::acos(-1.0) / 180.0;
-    const double c = std::cos(radians);
-    const double s = std::sin(radians);
-    return {local.x * c + local.z * s,
-            local.y,
-            -local.x * s + local.z * c};
-}
-
-Point toWorld(Point local, Camera camera) {
-    Point world = rotateYaw(local, camera.yawDegrees);
-    world.x += camera.x;
-    world.y += camera.y;
-    world.z += camera.z;
-    return world;
-}
-
-double simulatedDepth(int column, int row, Camera camera) {
+double simulatedDepth(int column, int row, Pose camera) {
     // One unit of camera depth. The camera stays at world Z = 0.
     const Point ray = rotateYaw(makePoint(column, row, 1.0), camera.yawDegrees);
     if (ray.z <= 0.0) return 0.0;  // Facing away from both planes.
@@ -75,9 +40,9 @@ bool saveCloud(const char* path, const std::vector<Point>& cloud) {
     return true;
 }
 
-bool scan(const std::vector<Camera>& cameras, const char* rawPath, const char* alignedPath) {
+bool scan(const std::vector<Pose>& cameras, const char* rawPath, const char* alignedPath) {
     std::vector<Point> raw, aligned;
-    for (Camera camera : cameras) {
+    for (Pose camera : cameras) {
         for (int row = 0; row < 480; row += 4) {
             for (int column = 0; column < 640; column += 4) {
                 const double depth = simulatedDepth(column, row, camera);
@@ -91,60 +56,13 @@ bool scan(const std::vector<Camera>& cameras, const char* rawPath, const char* a
     return saveCloud(rawPath, raw) && saveCloud(alignedPath, aligned);
 }
 
-struct Box {
-    Point low, high;
-};
-
-constexpr double miss = std::numeric_limits<double>::infinity();
-
-// Restrict the ray to the interval between two parallel faces.
-bool clip(double origin, double direction, double low, double high,
-          double& enter, double& leave) {
-    if (std::abs(direction) < 1e-10) return low <= origin && origin <= high;
-    double a = (low - origin) / direction;
-    double b = (high - origin) / direction;
-    if (a > b) std::swap(a, b);
-    enter = std::max(enter, a);
-    leave = std::min(leave, b);
-    return enter <= leave;
-}
-
-double hitDepth(Point eye, Point ray, Box box) {
-    double enter = -miss, leave = miss;
-    if (!clip(eye.x, ray.x, box.low.x, box.high.x, enter, leave) ||
-        !clip(eye.y, ray.y, box.low.y, box.high.y, enter, leave) ||
-        !clip(eye.z, ray.z, box.low.z, box.high.z, enter, leave)) return miss;
-    if (leave <= 0) return miss;
-    return enter > 0 ? enter : leave;  // Inside the room we see the exit face.
-}
-
-const std::vector<Box> room = {
-    {{-3, 0, -2.5}, {3, 2.8, 2.5}},          // Room shell
-    {{1.25, 0, 1.85}, {2.65, 2.1, 2.45}},    // Cabinet
-    {{-2.8, .70, 1.6}, {-1, .8, 2.35}},      // Desk
-    {{-2.8, 0, 1.6}, {-2.7, .7, 2.35}},
-    {{-1.1, 0, 1.6}, {-1, .7, 2.35}},
-    {{-2.3, .8, 2}, {-1.5, 1.35, 2.1}},      // Monitor
-    {{-.85, .75, -.5}, {.85, .85, .5}},       // Table
-    {{-.8, 0, -.45}, {-.7, .75, -.35}},
-    {{.7, 0, -.45}, {.8, .75, -.35}},
-    {{-.8, 0, .35}, {-.7, .75, .45}},
-    {{.7, 0, .35}, {.8, .75, .45}}
-};
-
-double nearestDepth(Point eye, Point ray) {
-    double depth = miss;
-    for (const Box& box : room) depth = std::min(depth, hitDepth(eye, ray, box));
-    return depth;
-}
-
 struct Errors {
     double depthSigma;   // meters
     double xPerStep;     // meters per frame transition
     double yawPerStep;   // degrees per frame transition
 };
 
-Camera estimate(Camera truth, int step, Errors errors) {
+Pose estimate(Pose truth, int step, Errors errors) {
     truth.x += step * errors.xPerStep;
     truth.yawDegrees += step * errors.yawPerStep;
     return truth;
@@ -174,16 +92,16 @@ std::vector<Point> voxelFilter(const std::vector<Point>& points, double side) {
 }
 
 bool checkErrors() {
-    const Camera start{0, 0};
+    const Pose start{0, 0};
     const Errors errors{.02, .01, .2};
-    const Camera end = estimate(start, 35, errors);
+    const Pose end = estimate(start, 35, errors);
     const auto cells = voxelFilter({{-.01,0,0},{.01,0,0},{.03,0,0}}, .1);
     return start.x == 0 && estimate(start, 0, errors).x == 0 &&
            std::abs(end.x - .35) < 1e-9 && end.yawDegrees == 7 &&
            cells.size() == 2 && std::abs(cells[1].x - .02) < 1e-9;
 }
 
-bool walkRoom() {
+bool walkRoom(Camera& source) {
     const Errors errors{.02, .01, .2};
     std::mt19937 rng(42);
     std::normal_distribution<double> gaussian(0.0, 1.0);
@@ -193,23 +111,20 @@ bool walkRoom() {
     std::ofstream poses("poses.csv");
     poses << std::setprecision(12);
     std::vector<Point> map;
-    for (int i = 0; i < 36; ++i) {
-        const double angle = i * 10.0 * std::acos(-1.0) / 180.0;
-        const double x = 2.1 * std::sin(angle), z = -1.25 * std::cos(angle);
-        const double yaw = std::atan2(-x, -z) * 180.0 / std::acos(-1.0);
-        const Camera camera{x, yaw, 1.35, z};
-        const Camera estimated = estimate(camera, i, errors);
-        poses << x << ',' << camera.y << ',' << z << ',' << yaw << '\n';
-        for (int row = 0; row < 480; row += 10) {
-            for (int col = 0; col < 640; col += 10) {
-                const Point ray = rotateYaw(makePoint(col, row, 1), yaw);
-                const double depth = nearestDepth({x, camera.y, z}, ray);
-                if (!std::isfinite(depth)) return false;
-                map.push_back(toWorld(makePoint(col, row, depth), camera));
+    while (auto frame = source.capture()) {
+        // This export uses known poses for the simulator's benchmark only.
+        const int step = static_cast<int>(frame->sequence);
+        const Pose camera = roomPose(step);
+        const Pose estimated = estimate(camera, step, errors);
+        poses << camera.x << ',' << camera.y << ',' << camera.z << ',' << camera.yawDegrees << '\n';
+        for (int row = 0; row < frame->height; ++row) {
+            for (int col = 0; col < frame->width; ++col) {
+                const double depth = frame->meters[row * frame->width + col];
+                map.push_back(toWorld(makePoint(col, row, depth, frame->intrinsics), camera));
                 const double noise = gaussian(rng);
                 samples << depth << ',' << noise << '\n';
                 const double measured = depth + errors.depthSigma * noise;
-                distorted.push_back(toWorld(makePoint(col, row, measured), estimated));
+                distorted.push_back(toWorld(makePoint(col, row, measured, frame->intrinsics), estimated));
             }
         }
     }
@@ -232,13 +147,32 @@ bool checkRoom() {
            world.x == 2 && world.y == 1.35 && std::abs(world.z + 1) < 1e-9;
 }
 
-int main(int argc, char** argv) {
+// The preview needs only the camera contract, with no room or trajectory data.
+void preview(Camera& source) {
+    while (auto frame = source.capture()) {
+        const int center = (frame->height/2) * frame->width + frame->width/2;
+        std::cout << "Frame " << frame->sequence << " | " << frame->width << 'x'
+                  << frame->height << " | center depth " << frame->meters.at(center) << " m\n";
+    }
+}
+
+int main(int argc, char** argv) try {
     if (argc == 2 && std::string(argv[1]) == "--check-room") return checkRoom() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--check-errors") return checkErrors() ? 0 : 1;
-    if (!walkRoom()) return 1;
-    const std::vector<Camera> slide = {{-0.6, 0}, {0, 0}, {0.6, 0}};
-    const std::vector<Camera> turn = {{0, -20}, {0, 0}, {0, 20}};
+    std::unique_ptr<Camera> camera = std::make_unique<SimulatedCamera>();
+    camera->start();
+    if (argc == 2 && std::string(argv[1]) == "--preview") {
+        preview(*camera);
+        return 0;
+    }
+    if (!walkRoom(*camera)) return 1;
+    camera->stop();
+    const std::vector<Pose> slide = {{-0.6, 0}, {0, 0}, {0.6, 0}};
+    const std::vector<Pose> turn = {{0, -20}, {0, 0}, {0, 20}};
     if (!scan(slide, "raw.ply", "aligned.ply")) return 1;
     if (!scan(turn, "turn_raw.ply", "turn_aligned.ply")) return 1;
     return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
 }
