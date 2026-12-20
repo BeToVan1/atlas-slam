@@ -57,12 +57,26 @@ def surface_fit(reference, scan, seed, prior):
             break
     return pose
 
-def track(scans, surfaces=False):
+def track(scans, surfaces=False, states=None):
     path = [np.zeros(3)]
-    for reference, scan in zip(scans,scans[1:]):
+    if states is not None and (not surfaces or len(states) != len(scans)-1):
+        raise ValueError("Supply one motion state per surface registration")
+    prior = None
+    for i, (reference, scan) in enumerate(zip(scans,scans[1:])):
+        state = "moving" if states is None else states[i]
+        if state == "invalid":
+            raise ValueError("Insufficient valid depth")
+        if state == "likely_still":
+            path.append(path[-1].copy())
+            continue
         seed = coarse_guess(reference, scan)
         if surfaces:
-            delta = surface_fit(reference, scan, seed, seed if len(path)==1 else delta)
+            # On the first quiet pair, let geometry correct a zero-motion guess.
+            if state == "candidate":
+                delta = surface_fit(reference, scan, np.zeros(3), np.zeros(3))
+            else:
+                delta = surface_fit(reference, scan, seed, seed if prior is None else prior)
+                prior = delta
         else:
             delta = register(reference, scan, seed)[-1][:3]
         path.append(compose(path[-1], delta))

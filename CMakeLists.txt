@@ -11,3 +11,6 @@ add_test(NAME geometry COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/c
 set_tests_properties(geometry PROPERTIES FIXTURES_REQUIRED scans)
 add_test(NAME room_visibility COMMAND atlas --check-room)
 add_test(NAME sensor_errors COMMAND atlas --check-errors)
+
+add_executable(atlas_motion src/motion.cpp)
+target_compile_features(atlas_motion PRIVATE cxx_std_17)
