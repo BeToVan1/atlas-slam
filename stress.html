@@ -1,0 +1,34 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>ATLAS · Tracking tests</title>
+<style>
+body{background:#071522;color:#edf6ff;font:15px system-ui;margin:3vw auto;padding:0 3vw;max-width:1080px}b{color:#61e4c4;letter-spacing:3px}h1{font-size:26px;font-weight:550}main{display:grid;grid-template-columns:1fr 1fr;gap:18px}section{background:#102536;border-radius:12px;padding:16px}table{width:100%;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums}th,td{padding:9px 5px}td:first-child,th:first-child{text-align:left}th,small,p{color:#b2c8da;font-size:13px;line-height:1.6}button{background:none;color:inherit;border:none;font:inherit;cursor:pointer}tr.active,tr:hover{background:#24445b;color:#6df1d2}svg{width:100%}input{width:100%;accent-color:#70e7c8}output{font-variant-numeric:tabular-nums}span{color:#ffad66}p{margin-bottom:0}@media(max-width:830px){main{display:block}section{margin-bottom:10px}}
+</style>
+<b>ATLAS / 09</b><h1>When does the room tracker lose its way?</h1>
+<main><section><small>Select a run to inspect the camera path.</small>
+<table><thead><tr><th>Run</th><th>Points</th><th>ms/step</th><th>RMSE (cm)</th></tr></thead><tbody id="rows"></tbody></table>
+<p>Points per moving scan during refinement. Timings cover registration and pose updates, including the coarse search. Each row is one run on this desktop.</p></section>
+<section><div id="title"></div><p style="color:#61e4c4">━ Actual path &nbsp; <span>┅ Estimated path</span> &nbsp; · 1 m grid</p>
+<svg id="plot" viewBox="0 0 500 340"></svg>
+<output id="stat"></output><input id="frame" aria-label="Frame" type=range min=1>
+<p id="note"></p></section></main>
+<p>Measurements come from a simulated 6 × 5 m room. Noise is Gaussian depth standard deviation. The same random samples are scaled across runs. All paths start at the first camera pose.</p>
+<script>
+const [runs,traces]=DATA, $=id=>document.getElementById(id),f=$('frame');
+const notes=['Clean simulated depth.','1 cm depth noise.','2 cm depth noise.','4 cm depth noise.','8 cm depth noise.','10 cm voxel averaging of the moving scan with 2 cm depth noise. Compare against the 2 cm run.','Every other frame. Larger jumps can exceed the initial search range.','Frames 20–24 repeat frame 19 exactly. Scrub from 19 to 24 and watch the orange dot move while the green dot stays still.','Every second row and column in the moving scan.','Every fourth row and column in the moving scan.'];
+let i=7;
+function draw(){
+ const k=+f.value-1,[truth,path,err]=traces[runs[i][0]],X=x=>250+54*x,Y=z=>240-54*z;
+ let html='';
+ for(let j=-5;j<=5;j++)html+='<path stroke="#213b50" d="M'+X(j)+' 0v340 M0 '+Y(j)+'h500"/>';
+ for(const [p,color,dash] of [[truth,'#61e4c4','none'],[path,'#ffad66','6 4']]){
+ const [x,z]=p[k];html+='<polyline stroke="'+color+'" fill="none" stroke-width="3" stroke-dasharray="'+dash+'" points="'+p.slice(0,k+1).map(([x,z])=>X(x)+','+Y(z)).join(' ')+'"/><circle fill="'+color+'" cx="'+X(x)+'" cy="'+Y(z)+'" r="5"/>'}
+ $('plot').innerHTML=html;$('stat').textContent='Frame '+(k+1)+' / '+f.max+'   ·   Position error '+err[k].toFixed(1)+' cm';
+}
+function choose(j){
+ i=j;const row=runs[i];$('title').textContent=row[0];$('note').textContent=notes[i];
+ f.max=row[1];f.value=i===7?24:f.max;
+ Array.from($('rows').children).forEach((tr,n)=>tr.className=n===i?'active':'');draw()
+}
+runs.forEach((r,j)=>{const tr=document.createElement('tr');tr.innerHTML='<td><button>'+r[0]+'</button></td><td>'+r[2]+'</td><td>'+r[3]+'</td><td>'+r[4]+'</td>';if(traces[r[0]])tr.onclick=()=>choose(j);else tr.cells[3].textContent='Lost';$('rows').append(tr)});
+f.oninput=draw;choose(traces[runs[7][0]]?7:0);
+</script></html>
