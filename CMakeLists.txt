@@ -27,3 +27,28 @@ if(BUILD_TESTING)
     add_test(NAME camera_preview COMMAND atlas --preview)
     set_tests_properties(camera_preview PROPERTIES PASS_REGULAR_EXPRESSION "Frame 35 ")
 endif()
+
+option(ATLAS_WITH_DEPTHAI "Enable OAK stereo depth preview" OFF)
+if(ATLAS_WITH_DEPTHAI)
+    find_package(depthai CONFIG REQUIRED)
+    target_sources(atlas_camera PRIVATE src/oak_camera.cpp)
+    target_link_libraries(atlas_camera PRIVATE depthai::core)
+    target_compile_definitions(atlas PRIVATE ATLAS_WITH_DEPTHAI)
+    if(BUILD_TESTING)
+        add_executable(oak_test tests/oak_test.cpp)
+        target_link_libraries(oak_test PRIVATE atlas_camera depthai::core)
+        add_dependencies(oak_test atlas)  # Shares the runtime DLLs copied beside atlas.
+        add_test(NAME oak_conversion COMMAND oak_test)
+    endif()
+    if(WIN32)
+        # The Windows SDK also ships runtime libraries outside its CMake targets.
+        add_custom_command(TARGET atlas POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_RUNTIME_DLLS:atlas> $<TARGET_FILE_DIR:atlas>
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE_DIR:depthai::core>/libusb-1.0$<$<CONFIG:Debug>:d>.dll"
+                "$<TARGET_FILE_DIR:depthai::core>/dynamic_calibration$<$<CONFIG:Debug>:d>.dll"
+                $<TARGET_FILE_DIR:atlas>
+            COMMAND_EXPAND_LISTS)
+    endif()
+endif()

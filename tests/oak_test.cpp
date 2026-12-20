@@ -1,0 +1,38 @@
+#include "oak_camera.hpp"
+#include <depthai/depthai.hpp>
+#include <iostream>
+#include <stdexcept>
+
+int main() try {
+    auto camera = makeOakCamera();
+    camera->stop();
+    camera->stop();
+    try {
+        camera->capture();
+        return 1;
+    } catch (const std::logic_error&) {}
+
+    dai::ImgFrame image;
+    image.setSequenceNum(17);
+    image.setType(dai::ImgFrame::Type::RAW16);
+    image.setWidth(3);
+    image.setHeight(2);
+    image.setData(std::vector<std::uint8_t>{0,0, 244,1, 232,3, 196,9, 184,11, 255,255});
+    try {
+        convertOakFrame(image);
+        return 2; // No calibration yet.
+    } catch (const std::runtime_error&) {}
+
+    image.setTransformation(dai::ImgTransformation(3, 2, {{{400,0,1}, {0,410,0.5f}, {0,0,1}}}));
+    auto frame = convertOakFrame(image);
+    image.setData(std::vector<std::uint8_t>(12, 0));
+    if (frame.sequence != 17 || frame.width != 3 || frame.height != 2 ||
+        frame.intrinsics.fx != 400 || frame.intrinsics.fy != 410 ||
+        frame.intrinsics.cx != 1 || frame.intrinsics.cy != 0.5 ||
+        frame.meters != std::vector<double>{0, 0.5, 1, 2.5, 3, 65.535})
+        throw std::runtime_error("OAK frame conversion mismatch.");
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 3;
+}

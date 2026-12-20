@@ -1,5 +1,9 @@
 #include "simulated_camera.hpp"
+#ifdef ATLAS_WITH_DEPTHAI
+#include "oak_camera.hpp"
+#endif
 #include <memory>
+#include <stdexcept>
 #include <algorithm>
 #include <random>
 #include <map>
@@ -148,17 +152,33 @@ bool checkRoom() {
 }
 
 // The preview needs only the camera contract, with no room or trajectory data.
-void preview(Camera& source) {
-    while (auto frame = source.capture()) {
+void preview(Camera& source, int limit = std::numeric_limits<int>::max()) {
+    for (int i = 0; i < limit; ++i) {
+        auto frame = source.capture();
+        if (!frame) break;
         const int center = (frame->height/2) * frame->width + frame->width/2;
         std::cout << "Frame " << frame->sequence << " | " << frame->width << 'x'
-                  << frame->height << " | center depth " << frame->meters.at(center) << " m\n";
+                  << frame->height << " | center depth ";
+        const double meters = frame->meters.at(center);
+        if (meters == 0) std::cout << "invalid\n";
+        else std::cout << meters << " m\n";
     }
 }
 
 int main(int argc, char** argv) try {
     if (argc == 2 && std::string(argv[1]) == "--check-room") return checkRoom() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--check-errors") return checkErrors() ? 0 : 1;
+    if (argc == 2 && std::string(argv[1]) == "--oak-preview") {
+#ifdef ATLAS_WITH_DEPTHAI
+        auto oak = makeOakCamera();
+        oak->start();
+        preview(*oak, 30);
+        oak->stop();
+        return 0;
+#else
+        throw std::runtime_error("Rebuild with -DATLAS_WITH_DEPTHAI=ON for OAK preview.");
+#endif
+    }
     std::unique_ptr<Camera> camera = std::make_unique<SimulatedCamera>();
     camera->start();
     if (argc == 2 && std::string(argv[1]) == "--preview") {

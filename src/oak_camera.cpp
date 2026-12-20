@@ -1,0 +1,69 @@
+#include "oak_camera.hpp"
+#include <depthai/depthai.hpp>
+#include <chrono>
+#include <cmath>
+#include <stdexcept>
+
+DepthFrame convertOakFrame(dai::ImgFrame& image) {
+    if (image.getType() != dai::ImgFrame::Type::RAW16)
+        throw std::runtime_error("Expected 16-bit OAK depth.");
+
+    const auto k = image.getTransformation().getIntrinsicMatrix();
+    Intrinsics lens{k[0][0], k[1][1], k[0][2], k[1][2]};
+    // An uncalibrated SDK frame can carry the identity matrix.
+    if (!(lens.fx > 1 && lens.fy > 1) || !std::isfinite(lens.fx) ||
+        !std::isfinite(lens.fy) || !std::isfinite(lens.cx) || !std::isfinite(lens.cy))
+        throw std::runtime_error("Missing or invalid OAK calibration.");
+
+    const auto pixels = image.getFrame(); // Borrowed view, valid while image lives.
+    if (pixels.empty() || pixels.type() != CV_16UC1)
+        throw std::runtime_error("Invalid OAK depth image.");
+    DepthFrame frame{static_cast<std::uint64_t>(image.getSequenceNum()),
+                     pixels.cols, pixels.rows, lens, {}};
+    frame.meters.reserve(pixels.total());
+    for (int y = 0; y < pixels.rows; ++y) {
+        const auto* row = pixels.ptr<std::uint16_t>(y);
+        for (int x = 0; x < pixels.cols; ++x)
+            frame.meters.push_back(row[x] / 1000.0);
+    }
+    return frame;
+}
+
+namespace {
+class OakCamera final : public Camera {
+    std::unique_ptr<dai::Pipeline> pipeline;
+    std::shared_ptr<dai::MessageQueue> depth;
+public:
+    void start() override {
+        stop();
+        if (dai::Device::getAllAvailableDevices().empty())
+            throw std::runtime_error("No available OAK camera. Use --preview for simulation.");
+
+        auto next = std::make_unique<dai::Pipeline>();
+        auto stereo = next->create<dai::node::StereoDepth>()->build(true);
+        stereo->initialConfig->setDepthUnit(dai::DepthUnit::MILLIMETER);
+        stereo->setLeftRightCheck(true);
+        auto output = stereo->depth.createOutputQueue(1, false);
+        next->start();
+        pipeline = std::move(next);
+        depth = std::move(output);
+    }
+
+    std::optional<DepthFrame> capture() override {
+        if (!depth) throw std::logic_error("OAK camera is not running.");
+        bool timeout = false;
+        auto image = depth->get<dai::ImgFrame>(std::chrono::seconds(5), timeout);
+        if (timeout || !image) throw std::runtime_error("No OAK depth frame received.");
+        return convertOakFrame(*image);
+    }
+
+    void stop() noexcept override {
+        depth.reset();
+        pipeline.reset();
+    }
+};
+}
+
+std::unique_ptr<Camera> makeOakCamera() {
+    return std::make_unique<OakCamera>();
+}
