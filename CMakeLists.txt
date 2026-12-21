@@ -63,3 +63,45 @@ if(ATLAS_WITH_DEPTHAI)
             COMMAND_EXPAND_LISTS)
     endif()
 endif()
+
+option(ATLAS_WITH_OPEN3D "Build the Eigen and Open3D geometry tools" OFF)
+if(ATLAS_WITH_OPEN3D)
+    # The Windows SDK bundles matching Eigen headers. Its release DLL must not
+    # exchange C++ containers with the Debug runtime. Use a separate build tree.
+    if(MSVC)
+        if(CMAKE_CONFIGURATION_TYPES)
+            set(CMAKE_CONFIGURATION_TYPES Release)
+        elseif(NOT CMAKE_BUILD_TYPE STREQUAL "Release")
+            message(FATAL_ERROR "Use Release for the Windows Open3D SDK")
+        endif()
+    endif()
+    if(MSVC AND NOT Open3D_DIR)
+        include(FetchContent)
+        FetchContent_Declare(open3d_sdk
+            URL https://github.com/isl-org/Open3D/releases/download/v0.20.0/open3d-devel-windows-amd64-0.20.0.zip
+            URL_HASH SHA256=ae2843b64da4d82e0cabf82462a9fda12921ea5be9a9d593f14a7a21a44a97fe)
+        FetchContent_MakeAvailable(open3d_sdk)
+        set(Open3D_DIR "${open3d_sdk_SOURCE_DIR}/CMake")
+    endif()
+    find_package(Open3D CONFIG REQUIRED)
+    add_library(atlas_geometry src/geometry3d.cpp)
+    target_link_libraries(atlas_geometry PUBLIC atlas_camera Open3D::Open3D)
+
+    function(atlas_geometry_tool name source)
+        add_executable(${name} ${source})
+        target_link_libraries(${name} PRIVATE atlas_geometry)
+        if(WIN32)
+            add_custom_command(TARGET ${name} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_RUNTIME_DLLS:${name}> $<TARGET_FILE_DIR:${name}>
+                COMMAND_EXPAND_LISTS)
+        endif()
+    endfunction()
+
+    atlas_geometry_tool(atlas_cloud src/cloud.cpp)
+    if(BUILD_TESTING)
+        atlas_geometry_tool(geometry3d_test tests/geometry3d_test.cpp)
+        add_test(NAME geometry3d COMMAND geometry3d_test)
+        add_test(NAME cloud_preview COMMAND atlas_cloud)
+    endif()
+endif()
