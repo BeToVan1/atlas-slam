@@ -13,19 +13,24 @@ from PyQt5.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
 from odometry import iter_poses, place
 
 
+def read_points(pipe):
+    # Local C++ stream uses native byte order. One sequence and 64 x 48 XYZ triples.
+    size = 8 + 64 * 48 * 3 * 8
+    while packet := pipe.read(size):
+        if len(packet) != size:
+            raise ValueError("Incomplete point cloud from ATLAS")
+        sequence = int.from_bytes(packet[:8], sys.byteorder)
+        yield sequence, np.frombuffer(packet, dtype=np.float64, offset=8).reshape(-1, 3)
+
+
 def scans(recording=None):
     exe = Path(__file__).parent / "build/Debug/atlas.exe"
-    command = [str(exe), "--points"]
+    command = [str(exe), "--points-binary"]
     if recording:
         command.append(recording)
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         try:
-            for line in proc.stdout:
-                if not line.endswith(b"\n"):
-                    break
-                sequence, data = line.split(b" ", 1)
-                points = np.fromstring(data, sep=" ").reshape(3072, 3)
-                yield int(sequence), points
+            yield from read_points(proc.stdout)
             if proc.wait():
                 raise ValueError(proc.stderr.read().decode(errors="replace").strip())
         finally:

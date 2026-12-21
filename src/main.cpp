@@ -4,6 +4,11 @@
 #ifdef ATLAS_WITH_DEPTHAI
 #include "oak_camera.hpp"
 #endif
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+#include <cstdio>
 #include <memory>
 #include <stdexcept>
 #include <algorithm>
@@ -167,23 +172,43 @@ void preview(Camera& source, int limit = std::numeric_limits<int>::max()) {
     }
 }
 
-// One line per scan. The current surface tracker expects a dense 64 x 48 grid.
-void streamPoints(Camera& source) {
+// Local pipe format: native uint64 sequence, then 3072 XYZ triples of doubles.
+void streamPoints(Camera& source, bool binary) {
+    static_assert(sizeof(double) == 8);
+#ifdef _WIN32
+    if (binary && _setmode(_fileno(stdout), _O_BINARY) == -1)
+        throw std::runtime_error("Cannot switch point output to binary mode");
+#endif
+    std::vector<double> xyz;
+    if (binary) xyz.reserve(64 * 48 * 3);
     CaptureStream stream(source);
     std::cout << std::setprecision(17);
     while (auto frame = stream.next()) {
         if (frame->width != 64 || frame->height != 48)
             throw std::runtime_error("Tracking requires 64 x 48 recordings.");
-        std::cout << frame->sequence;
+        xyz.clear();
+        if (!binary) std::cout << frame->sequence;
         for (int row = 0; row < frame->height; ++row) {
             for (int col = 0; col < frame->width; ++col) {
                 const double depth = frame->meters[row * frame->width + col];
                 if (depth == 0) throw std::runtime_error("Tracking requires valid depth at every pixel.");
                 const Point p = makePoint(col, row, depth, frame->intrinsics);
-                std::cout << ' ' << p.x << ' ' << p.y << ' ' << p.z;
+                if (binary) {
+                    xyz.push_back(p.x);
+                    xyz.push_back(p.y);
+                    xyz.push_back(p.z);
+                } else {
+                    std::cout << ' ' << p.x << ' ' << p.y << ' ' << p.z;
+                }
             }
         }
-        std::cout << std::endl;
+        if (binary) {
+            std::cout.write(reinterpret_cast<const char*>(&frame->sequence), sizeof(frame->sequence));
+            std::cout.write(reinterpret_cast<const char*>(xyz.data()), xyz.size() * sizeof(double));
+            std::cout.flush();
+        } else {
+            std::cout << std::endl;
+        }
         if (!std::cout) break;
     }
 }
@@ -192,12 +217,12 @@ int main(int argc, char** argv) try {
     if (argc == 2 && std::string(argv[1]) == "--check-room") return checkRoom() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--check-errors") return checkErrors() ? 0 : 1;
     const std::string mode = argc > 1 ? argv[1] : "";
-    if (mode == "--points") {
-        if (argc > 3) throw std::runtime_error("Usage: atlas --points [FILE]");
+    if (mode == "--points" || mode == "--points-binary") {
+        if (argc > 3) throw std::runtime_error("Usage: atlas " + mode + " [FILE]");
         std::unique_ptr<Camera> source;
         if (argc == 3) source = std::make_unique<PlaybackCamera>(argv[2]);
         else source = std::make_unique<SimulatedCamera>();
-        streamPoints(*source);
+        streamPoints(*source, mode == "--points-binary");
         return 0;
     }
     if (mode == "--record" || mode == "--play" || mode == "--oak-record") {

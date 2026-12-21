@@ -1,4 +1,5 @@
 """Run after CTest: python odometry.py. Only evaluation reads poses.csv."""
+import os
 import numpy as np
 from register import BUILD, local_scan, place, register, cKDTree
 
@@ -8,20 +9,23 @@ def compose(previous, delta):
     c, s = np.cos(heading), np.sin(heading)
     return np.array([x + c*dx + s*dz, z - s*dx + c*dz, heading + turn])
 
+# Keep the same order for ties: yaw, then X, then Z.
+SEARCH_WORKERS = min(8, os.cpu_count() or 1)
+ANGLES = np.deg2rad(np.arange(-24, 25, 4))
+OFFSETS = np.array([(x, 0, z) for x in np.arange(-.45, .46, .15)
+                    for z in (-.2, 0., .2)])
+
 def coarse_guess(reference, scan):
-    # Try small motions in both directions on a sparse sample before local ICP.
     tree = cKDTree(reference)
     sample = scan.reshape(48,64,3)[::5,::5].reshape(-1,3)
-    best = np.inf
-    for degrees in range(-24,25,4):
-        for dx in np.arange(-.45,.46,.15):
-            for dz in [-.2, 0., .2]:
-                pose = (dx, dz, np.deg2rad(degrees))
-                distances, _ = tree.query(place(sample, pose), distance_upper_bound=.25)
-                score = np.minimum(distances,.25).mean()
-                if score < best:
-                    best, guess = score, pose
-    return guess
+    # Rotate 13 times. Broadcast each rotated sample across all 21 translations.
+    rotated = np.stack([place(sample, (0, 0, yaw)) for yaw in ANGLES])
+    candidates = rotated[:, None, :, :] + OFFSETS[None, :, None, :]
+    distances, _ = tree.query(candidates, distance_upper_bound=.25, workers=SEARCH_WORKERS)
+    scores = np.minimum(distances, .25).mean(axis=-1)
+    angle, offset = np.unravel_index(scores.argmin(), scores.shape)
+    x, _, z = OFFSETS[offset]
+    return x, z, ANGLES[angle]
 
 def surface_fit(reference, scan, seed, prior):
     # Reject depth edges where adjacent samples may belong to different objects.
@@ -36,8 +40,9 @@ def surface_fit(reference, scan, seed, prior):
     pose = np.array(seed)
     for i in range(30):
         moved = place(scan,pose)
-        dist, ids = tree.query(moved)
-        keep = dist < (.22 if i < 4 else .10)
+        radius = .22 if i < 4 else .10
+        dist, ids = tree.query(moved, distance_upper_bound=radius)
+        keep = dist < radius
         if keep.sum() < 30:
             raise ValueError("Insufficient surface overlap")
         n = normals[ids[keep]]

@@ -1,4 +1,5 @@
 """Run after building atlas with the default Windows Debug configuration."""
+from io import BytesIO
 import subprocess
 import tempfile
 import unittest
@@ -9,10 +10,24 @@ from pathlib import Path
 import numpy as np
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtWidgets import QApplication
-from live_view import scans, Viewer
+from live_view import read_points, scans, Viewer
 
 
 class ViewerTests(unittest.TestCase):
+    def test_truncated_binary_scan(self):
+        with self.assertRaisesRegex(ValueError, "Incomplete point cloud"):
+            list(read_points(BytesIO(bytes(8 + 3072 * 24 - 1))))
+
+    def test_binary_matches_text(self):
+        text = subprocess.check_output(["build/Debug/atlas.exe", "--points"])
+        lines = text.splitlines()
+        packets = list(scans())
+        self.assertEqual(len(lines), len(packets))
+        for line, (seq, points) in zip(lines, packets):
+            number, data = line.split(b" ", 1)
+            self.assertEqual(int(number), seq)
+            np.testing.assert_array_equal(points.ravel(), np.fromstring(data, sep=" "))
+
     def test_replay(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "walk.atlas"
