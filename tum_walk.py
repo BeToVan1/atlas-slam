@@ -5,6 +5,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
+import struct
 from time import sleep
 from urllib.request import urlopen
 
@@ -61,6 +62,18 @@ def sampled_depth(raw):
     if raw.shape != (480, 640):
         raise ValueError("Expected a 640 x 480 depth image")
     return raw[5::10, 5::10] / 5000.0
+
+
+def write_clip(files, path):
+    # The C++ recording reader expects zero for missing depth and native doubles.
+    with path.open("xb") as out:
+        out.write(b"ATLAS01\0")
+        for index, file in enumerate(files):
+            with Image.open(file) as image:
+                z = sampled_depth(np.asarray(image))
+            out.write(b"F" + struct.pack("=Qii4d", index, 64, 48, *SAMPLED_K))
+            out.write(z.tobytes())
+        out.write(b"E")
 
 
 def project(raw):

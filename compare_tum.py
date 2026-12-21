@@ -3,32 +3,18 @@ import argparse
 import io
 import os
 from pathlib import Path
-import struct
 import subprocess
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
 import numpy as np
-from PIL import Image
 from scipy.spatial.transform import Rotation
 
 from live_view import scans
 from tracking import mapped_frames
-from tum_walk import inputs, reference_poses, sampled_depth, SAMPLED_K, ROOT
+from tum_walk import inputs, reference_poses, write_clip, ROOT
 
 BIN = Path("build/geometry/Release")
-
-
-def write_clip(files, path):
-    # The C++ recording reader expects zero for missing depth and native doubles.
-    with path.open("xb") as out:
-        out.write(b"ATLAS01\0")
-        for index, file in enumerate(files):
-            with Image.open(file) as image:
-                z = sampled_depth(np.asarray(image))
-            out.write(b"F" + struct.pack("=Qii4d", index, 64, 48, *SAMPLED_K))
-            out.write(z.tobytes())
-        out.write(b"E")
 
 
 def planar(path):

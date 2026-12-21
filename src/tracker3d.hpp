@@ -12,6 +12,8 @@ struct Estimate {
 class Tracker3D {
 public:
     Estimate update(const DepthFrame& frame);
+    // Borrow the last accepted local scan until the next update.
+    const Cloud& lastScan() const { return previous; }
 
 private:
     Cloud previous;

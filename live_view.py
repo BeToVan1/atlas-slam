@@ -1,16 +1,84 @@
 """python live_view.py [recordings/walk.atlas]  (Python 3.10+, NumPy, SciPy, PyQt5)"""
 import argparse
+import os
+import struct
+from tempfile import TemporaryDirectory
+from typing import NamedTuple
 import sys
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 from PyQt5.QtCore import Qt, QTimer, QPointF
 from PyQt5.QtGui import QColor, QPainter, QPen, QPolygon
 from PyQt5.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
                              QLabel, QPushButton, QSlider)
 from tracking import mapped_frames
+
+
+TRACKER = Path(__file__).parent / "build/geometry/Release/atlas_track.exe"
+HEADER = struct.Struct("=4sQIB")  # magic, sequence, point count, motion assistance
+
+
+class DisplayFrame(NamedTuple):
+    sequence: int
+    pose: np.ndarray  # 3 x 4 camera-to-world matrix
+    cloud: np.ndarray
+    status: str
+
+
+def read_frames(pipe):
+    while header := pipe.read(HEADER.size):
+        if len(header) != HEADER.size:
+            raise ValueError("Incomplete pose header")
+        magic, sequence, count, assisted = HEADER.unpack(header)
+        if magic != b"ATV1" or not 0 < count <= 16 * 1024 * 1024 or assisted > 1:
+            raise ValueError("Invalid viewer packet")
+        size = (12 + 3 * count) * 8
+        packet = pipe.read(size)
+        if len(packet) != size:
+            raise ValueError("Incomplete pose or cloud")
+        values = np.frombuffer(packet, dtype=np.float64)
+        if not np.isfinite(values).all():
+            raise ValueError("Non-finite viewer data")
+        yield DisplayFrame(sequence, values[:12].reshape(3, 4), values[12:].reshape(-1, 3),
+                           "Motion assisted" if assisted else "Tracking")
+
+
+def spatial_frames(recording=None):
+    command = [TRACKER, "--viewer"]
+    if recording:
+        command.append(recording)
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env=dict(os.environ, OMP_NUM_THREADS="4")) as proc:
+        try:
+            yield from read_frames(proc.stdout)
+            if proc.wait():
+                raise ValueError(proc.stderr.read().decode(errors="replace").strip())
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+
+
+def display_frames(recording, planar, demo, tum):
+    if tum:
+        from tum_walk import inputs, write_clip
+        with TemporaryDirectory() as folder:
+            clip = Path(folder) / "kinect.atlas"
+            write_clip(inputs(False)[1], clip)
+            yield from display_frames(clip, planar, False, False)
+    elif planar:
+        source = loss_demo() if demo else scans(recording)
+        try:
+            for seq, (x, z, yaw), cloud, status in mapped_frames(source):
+                rotation = Rotation.from_euler("y", yaw).as_matrix()
+                yield DisplayFrame(seq, np.column_stack((rotation, [x, 0, z])), cloud, status)
+        finally:
+            source.close()
+    else:
+        yield from spatial_frames(recording)
 
 
 def read_points(pipe):
@@ -50,8 +118,9 @@ def loss_demo():
 
 
 class Scene(QWidget):
-    def __init__(self):
+    def __init__(self, kinect=False):
         super().__init__()
+        self.kinect = kinect
         self.frames = []
         self.index = 0
         self.solo = False
@@ -60,6 +129,8 @@ class Scene(QWidget):
 
     def reset(self, top=False):
         self.angle, self.tilt = (0, np.pi/2) if top else (-.52, .83)
+        if self.kinect and not top:
+            self.angle, self.tilt = -.36, .55
         self.zoom = 1
         self.pan = QPointF()
         self.update()
@@ -92,7 +163,7 @@ class Scene(QWidget):
         c, d = np.cos(self.tilt), np.sin(self.tilt)
         # Orthographic view. Center the simulated room relative to the first pose.
         matrix = scale * np.array([[a, b*d], [0, -c], [b, -a*d]])
-        origin = [width/2 + self.pan.x(), height/2 + self.pan.y()] - np.array([0, 0, 1.25]) @ matrix
+        origin = [width/2 + self.pan.x(), height/2 + self.pan.y()] - np.array([0, 0, 2.7 if self.kinect else 1.25]) @ matrix
 
         def project(x, y, z):
             return QPointF(*([x, y, z] @ matrix + origin))
@@ -119,18 +190,28 @@ class Scene(QWidget):
                 pen.drawPoints(points)
 
         pen.setRenderHint(QPainter.Antialiasing)
-        path = [project(x, 0, z) for _, (x, z, yaw), _, _ in visible]
+        path = [project(*frame.pose[:, 3]) for frame in visible]
         pen.setPen(QPen(QColor("#ffb55c"), 3))
         for start, end in zip(path, path[1:]):
             pen.drawLine(start, end)
-        x, z, yaw = visible[-1][1]
-        pen.drawLine(path[-1], project(x+.65*np.sin(yaw), 0, z+.65*np.cos(yaw)))
+        pose = visible[-1].pose
+        center = pose[:, 3]
+        # Camera axes are the columns of its rotation. The short up marker shows roll.
+        tip = center + .55 * pose[:, 2]
+        pen.drawLine(path[-1], project(*tip))
+        pen.setPen(QPen(QColor("#ffb55c"), 1.5))
+        corners = [project(*(tip + x*pose[:, 0] + y*pose[:, 1]))
+                   for x, y in [(-.23,.15), (.23,.15), (.23,-.15), (-.23,-.15)]]
+        for i, point in enumerate(corners):
+            pen.drawLine(point, corners[i-1])
+            pen.drawLine(point, path[-1])
+        pen.drawLine(project(*tip), project(*(tip + .25*pose[:, 1])))
         pen.setBrush(QColor("#08121e"))
         pen.drawEllipse(path[-1], 6, 6)
 
 
 class Viewer(QWidget):
-    def __init__(self, recording=None, demo=False):
+    def __init__(self, recording=None, demo=False, *, planar=False, tum=False):
         super().__init__()
         self.setWindowTitle("ATLAS   /   3D room survey")
         self.resize(1120, 790)
@@ -144,13 +225,13 @@ class Viewer(QWidget):
             QSlider::groove:horizontal {height:4px;background:#3d526a}
             QSlider::handle:horizontal {background:#65efdc;width:14px;margin:-5px 0;border-radius:7px}
         """)
-        self.source = loss_demo() if demo else scans(recording)
-        self.stream = mapped_frames(self.source)
+        planar = planar or demo or not TRACKER.exists()
+        self.stream = display_frames(recording, planar, demo, tum)
         # Only this worker advances the generators. Qt owns the scene and widgets.
         self.tracker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ICP")
         self.pending = self.tracker.submit(next, self.stream, None)
         self.done = False
-        self.scene = Scene()
+        self.scene = Scene(kinect=tum or demo)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
         header = QHBoxLayout()
@@ -161,7 +242,10 @@ class Viewer(QWidget):
         name = Path(recording).name if recording else "Room simulator"
         if demo:
             name = "Kinect · simulated loss at 8–9"
-        header.addWidget(QLabel("   /   " + name + "    ·    Estimated path (ICP)"))
+        if tum:
+            name = "Kinect · Freiburg 2 XYZ"
+        method = "Python 3-DoF" if planar else "C++ 6-DoF"
+        header.addWidget(QLabel(f"   /   {name}    ·    {method} ICP"))
         header.addStretch()
         solo = QPushButton("Current scan only")
         solo.setCheckable(True)
@@ -202,12 +286,15 @@ class Viewer(QWidget):
         if not self.scene.frames:
             return
         self.scene.index = index
-        seq, (x, z, yaw), cloud, status = self.scene.frames[index]
+        seq, pose, cloud, status = self.scene.frames[index]
+        x, y, z = pose[:, 3]
+        yaw, neg_pitch, roll = Rotation.from_matrix(pose[:, :3]).as_euler("YXZ", degrees=True)
         count = len(cloud) if self.scene.solo else sum(len(f.cloud) for f in self.scene.frames[:index+1])
         if not len(cloud):
             status += " (pose held)"
-        self.stats.setText(f"Frame {seq:02}    {status}    {count:,} points    X {x:+.2f} m    "
-                           f"Z {z:+.2f} m    Yaw {(np.degrees(yaw)+180)%360-180:+.1f}°")
+        self.stats.setText(f"Frame {seq:02}   {status}   {count:,} points     "
+                           f"X {x:+.2f}   Y {y:+.2f}   Z {z:+.2f} m     "
+                           f"Yaw {yaw:+.1f}°   Pitch {-neg_pitch:+.1f}°   Roll {roll:+.1f}°")
         self.scene.update()
 
     def pause(self):
@@ -235,7 +322,7 @@ class Viewer(QWidget):
             self.pause()
             self.play.setEnabled(False)
             self.stats.setText("Tracking stopped: " + str(error))
-            self.tracker.submit(self.source.close)
+            self.tracker.submit(self.stream.close)
             return
         if frame is None:
             self.done = True
@@ -256,7 +343,7 @@ class Viewer(QWidget):
     def closeEvent(self, event):
         self.pause()
         # Queue cleanup after any in-flight next(). Closing a running generator is unsafe.
-        self.tracker.submit(self.source.close)
+        self.tracker.submit(self.stream.close)
         self.tracker.shutdown(wait=False)
         super().closeEvent(event)
 
@@ -267,7 +354,9 @@ if __name__ == "__main__":
     source = parser.add_mutually_exclusive_group()
     source.add_argument("recording", nargs="?")
     source.add_argument("--demo-loss", action="store_true", help="Use cached TUM fr2/xyz with two blank frames")
+    source.add_argument("--tum", action="store_true", help="Replay the cached TUM fr2/xyz sequence")
+    parser.add_argument("--planar", action="store_true", help="Use the original Python tracker")
     args = parser.parse_args()
-    viewer = Viewer(args.recording, args.demo_loss)
+    viewer = Viewer(args.recording, args.demo_loss, planar=args.planar, tum=args.tum)
     viewer.show()
     sys.exit(app.exec())
