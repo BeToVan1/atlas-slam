@@ -1,8 +1,8 @@
 """python live_view.py [recordings/walk.atlas]  (Python 3.10+, NumPy, SciPy, PyQt5)"""
+import argparse
 import sys
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from itertools import tee
 from pathlib import Path
 
 import numpy as np
@@ -10,7 +10,7 @@ from PyQt5.QtCore import Qt, QTimer, QPointF
 from PyQt5.QtGui import QColor, QPainter, QPen, QPolygon
 from PyQt5.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
                              QLabel, QPushButton, QSlider)
-from odometry import iter_poses, place
+from tracking import mapped_frames
 
 
 def read_points(pipe):
@@ -38,12 +38,16 @@ def scans(recording=None):
                 proc.terminate()
 
 
-def mapped_frames(source):
-    # The tracker and renderer consume the same scan in lockstep.
-    render, track = tee(source)
-    poses = iter_poses((points for _, points in track), surfaces=True)
-    for (sequence, points), pose in zip(render, poses):
-        yield sequence, pose, place(points, pose)
+def loss_demo():
+    # Reuse the cached real sequence. Simulate two blocked frames in memory only.
+    from tum_walk import inputs, project
+    from PIL import Image
+    for index, file in enumerate(inputs(False)[1][:24]):
+        with Image.open(file) as image:
+            points = project(np.asarray(image))
+        if index in (8, 9):
+            points[:] = np.nan
+        yield index, points
 
 
 class Scene(QWidget):
@@ -100,7 +104,9 @@ class Scene(QWidget):
             pen.drawLine(project(-4, -1.35, i+1), project(4, -1.35, i+1))
 
         visible = self.frames[:self.index+1]
-        for i, (_, _, cloud) in enumerate(visible):
+        for i, (_, _, cloud, _) in enumerate(visible):
+            if not len(cloud):
+                continue
             latest = i == self.index
             if self.solo and not latest:
                 continue
@@ -114,7 +120,7 @@ class Scene(QWidget):
                 pen.drawPoints(points)
 
         pen.setRenderHint(QPainter.Antialiasing)
-        path = [project(x, 0, z) for _, (x, z, yaw), _ in visible]
+        path = [project(x, 0, z) for _, (x, z, yaw), _, _ in visible]
         pen.setPen(QPen(QColor("#ffb55c"), 3))
         for start, end in zip(path, path[1:]):
             pen.drawLine(start, end)
@@ -125,7 +131,7 @@ class Scene(QWidget):
 
 
 class Viewer(QWidget):
-    def __init__(self, recording=None):
+    def __init__(self, recording=None, demo=False):
         super().__init__()
         self.setWindowTitle("ATLAS   /   3D room survey")
         self.resize(1120, 790)
@@ -139,7 +145,7 @@ class Viewer(QWidget):
             QSlider::groove:horizontal {height:4px;background:#3d526a}
             QSlider::handle:horizontal {background:#65efdc;width:14px;margin:-5px 0;border-radius:7px}
         """)
-        self.source = scans(recording)
+        self.source = loss_demo() if demo else scans(recording)
         self.stream = mapped_frames(self.source)
         # Only this worker advances the generators. Qt owns the scene and widgets.
         self.tracker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ICP")
@@ -154,6 +160,8 @@ class Viewer(QWidget):
         brand.setObjectName("brand")
         header.addWidget(brand)
         name = Path(recording).name if recording else "Room simulator"
+        if demo:
+            name = "Kinect · simulated loss at 8–9"
         header.addWidget(QLabel("   /   " + name + "    ·    Estimated path (ICP)"))
         header.addStretch()
         solo = QPushButton("Current scan only")
@@ -195,9 +203,11 @@ class Viewer(QWidget):
         if not self.scene.frames:
             return
         self.scene.index = index
-        seq, (x, z, yaw), cloud = self.scene.frames[index]
-        count = len(cloud) * (1 if self.scene.solo else index+1)
-        self.stats.setText(f"Frame {seq:02}    {count:,} points    X {x:+.2f} m    "
+        seq, (x, z, yaw), cloud, status = self.scene.frames[index]
+        count = len(cloud) if self.scene.solo else sum(len(f.cloud) for f in self.scene.frames[:index+1])
+        if not len(cloud):
+            status += " (pose held)"
+        self.stats.setText(f"Frame {seq:02}    {status}    {count:,} points    X {x:+.2f} m    "
                            f"Z {z:+.2f} m    Yaw {(np.degrees(yaw)+180)%360-180:+.1f}°")
         self.scene.update()
 
@@ -254,6 +264,11 @@ class Viewer(QWidget):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
-    viewer = Viewer(*sys.argv[1:])
+    parser = argparse.ArgumentParser()
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("recording", nargs="?")
+    source.add_argument("--demo-loss", action="store_true", help="Use cached TUM fr2/xyz with two blank frames")
+    args = parser.parse_args()
+    viewer = Viewer(args.recording, args.demo_loss)
     viewer.show()
     sys.exit(app.exec())

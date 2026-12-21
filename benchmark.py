@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 import numpy as np
 import odometry
-from live_view import mapped_frames, scans
+from live_view import scans
+from tracking import mapped_frames
 
 
 def measure(recording, runs):
@@ -50,7 +51,7 @@ def measure(recording, runs):
         timings.append([elapsed, read, stages["coarse_guess"], stages["surface_fit"]])
 
     total, read, guess, fit = np.median(timings, axis=0)
-    poses = np.stack([pose for _, pose, _ in frames])
+    poses = np.stack([f.pose for f in frames])
     _, position, yaw = odometry.evaluate(poses)
     print(f"36 frames, 64x48, {runs} runs, Debug, no GUI or playback delay")
     print(f"Full replay median {total:.4f} s | {36/total:.2f} FPS | {total*1000/36:.2f} ms/frame")

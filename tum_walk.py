@@ -11,7 +11,7 @@ from urllib.request import urlopen
 import numpy as np
 from PIL import Image
 from scipy.spatial.transform import Rotation, Slerp
-from odometry import track
+from tracking import mapped_frames
 
 ROOT = Path("recordings/fr2_xyz")
 BASE = ("https://huggingface.co/datasets/voviktyl/TUM_RGBD-SLAM/resolve/"
@@ -110,15 +110,24 @@ def plot(seconds, estimated, truth, error):
     fig.savefig("build/fr2.png", dpi=130)
 
 
-def run(download=False):
+def run(download=False, demo=False):
     times, files = inputs(download)
     clouds = []
     for file in files:
         with Image.open(file) as image:
             clouds.append(project(np.asarray(image)))
     scans = np.stack(clouds)
+    if demo:
+        scans[8:10] = np.nan
     missing = np.isnan(scans[:, :, 2]).mean(axis=1)
-    estimated = track(scans, surfaces=True)
+    frames = list(mapped_frames(enumerate(scans)))
+    for f in frames:
+        if f.status != "Tracking":
+            print(f.sequence, f.status, len(f.cloud), "mapped points")
+    estimated = np.stack([f.pose for f in frames])
+    if demo:
+        print("Injected loss at frames 8 and 9. Errors include held poses.")
+
     truth = reference_path(times, np.loadtxt(ROOT / "groundtruth.txt"))
     error = np.linalg.norm(estimated[:, :2] - truth[:, :2], axis=1)
     yaw = np.abs(np.degrees(np.angle(np.exp(1j * (estimated[:, 2] - truth[:, 2])))))
@@ -128,6 +137,8 @@ def run(download=False):
     print(f"XZ error (cm): RMS {100*np.sqrt(np.mean(error**2)):.2f}, max {100*error.max():.2f}, final {100*error[-1]:.2f}")
     print(f"Yaw error (deg): RMS {np.sqrt(np.mean(yaw**2)):.2f}, max {yaw.max():.2f}")
     Path("build").mkdir(exist_ok=True)
+    if demo:
+        return  # Keep the original chart and CSV intact.
     plot(seconds, estimated, truth, error)
     np.savetxt("build/fr2.csv", np.column_stack((seconds, estimated, truth, missing, error, yaw)),
                delimiter=",", comments="", header="seconds,x,z,yaw_rad,ref_x,ref_z,ref_yaw_rad,missing_fraction,error_m,yaw_error_deg")
@@ -136,4 +147,6 @@ def run(download=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--download", action="store_true")
-    run(parser.parse_args().download)
+    parser.add_argument("--demo-loss", action="store_true")
+    args = parser.parse_args()
+    run(args.download, args.demo_loss)

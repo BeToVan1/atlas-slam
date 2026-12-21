@@ -191,7 +191,8 @@ void streamPoints(Camera& source, bool binary) {
         for (int row = 0; row < frame->height; ++row) {
             for (int col = 0; col < frame->width; ++col) {
                 const double depth = frame->meters[row * frame->width + col];
-                if (depth == 0) throw std::runtime_error("Tracking requires valid depth at every pixel.");
+                // Preserve missing samples in the grid for the tracker to mask.
+                if (depth == 0 && !binary) throw std::runtime_error("Text output requires valid depth.");
                 const Point p = makePoint(col, row, depth, frame->intrinsics);
                 if (binary) {
                     xyz.push_back(p.x);

@@ -32,7 +32,7 @@ def coarse_guess(reference, scan):
     x, _, z = OFFSETS[offset]
     return x, z, ANGLES[angle]
 
-def surface_fit(reference, scan, seed, prior):
+def surface_fit(reference, scan, seed, prior, *, diagnostics=False):
     # Reject depth edges where adjacent samples may belong to different objects.
     grid = reference.reshape(48,64,3)
     down, across = np.gradient(grid,axis=(0,1))
@@ -63,12 +63,14 @@ def surface_fit(reference, scan, seed, prior):
         # Ignore poorly constrained directions rather than amplify roundoff.
         # When geometry is ambiguous, keep the previous step in that direction.
         fallback = prior - pose
-        fit, *_ = np.linalg.lstsq(J*weights[:,None],(residual-J@fallback)*weights,rcond=.02)
+        fit, _, rank, _ = np.linalg.lstsq(J*weights[:,None],(residual-J@fallback)*weights,rcond=.02)
         correction = fallback + fit
 
         pose += correction
         if np.max(np.abs(correction)) < 1e-7:
             break
+    if diagnostics:
+        return pose, keep.mean(), np.mean(np.abs(residual)), rank
     return pose
 
 def track(scans, surfaces=False, states=None):
