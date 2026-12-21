@@ -5,18 +5,38 @@
 #include <Eigen/Eigenvalues>
 #include <cmath>
 #include <memory>
-#include <stdexcept>
 #include <utility>
 
 namespace atlas {
 namespace reg = open3d::pipelines::registration;
 
+// Local ICP cannot tell similar rooms apart after a prolonged interruption.
+constexpr int maxMisses = 5;
+
+Estimate Tracker3D::reject() {
+    // Keep the last trusted reference and pose. Drop stale velocity.
+    motion.setIdentity();
+    haveMotion = false;
+    assistedSteps = 0;
+    if (previous.IsEmpty()) return {pose, 0, 0, TrackingState::Waiting};
+    ++misses;
+    if (misses >= maxMisses) return {pose, 0, 0, TrackingState::RestartRequired};
+    return {pose, 0, 0, misses == 1 ? TrackingState::Uncertain : TrackingState::Lost};
+}
+
 Estimate Tracker3D::update(const DepthFrame& frame) {
+    if (misses >= maxMisses) return {pose, 0, 0, TrackingState::RestartRequired};
+    const bool recovering = misses > 0;
     Cloud current = localCloud(frame);
     if (current.points_.size() < 100 || current.points_.size() < .4 * frame.meters.size())
-        throw std::runtime_error("Insufficient valid depth");
+        return reject();
     current.EstimateNormals(open3d::geometry::KDTreeSearchParamKNN(12));
     if (previous.IsEmpty()) {
+        // A single wall cannot establish a useful reference for point-to-plane ICP.
+        Eigen::Matrix3d support = Eigen::Matrix3d::Zero();
+        for (const auto& n : current.normals_) support += n * n.transpose();
+        Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> axes(support / current.normals_.size());
+        if (axes.info() != Eigen::Success || axes.eigenvalues()[0] < .01) return reject();
         previous = std::move(current);
         return {pose, 1, 0};
     }
@@ -26,10 +46,11 @@ Estimate Tracker3D::update(const DepthFrame& frame) {
     const reg::TransformationEstimationPointToPlane plane(
         std::make_shared<reg::HuberLoss>(.025));
     const auto coarse = reg::RegistrationICP(current, previous, .35, motion.matrix(), plane);
+    if (!coarse.transformation_.allFinite()) return reject();
     auto fine = reg::RegistrationICP(current, previous, .10, coarse.transformation_, plane);
-    if (!fine.transformation_.allFinite() || fine.correspondence_set_.empty() || fine.fitness_ < .45 ||
+    if (!fine.transformation_.allFinite() || fine.correspondence_set_.empty() || fine.fitness_ < (recovering ? .60 : .45) ||
         !std::isfinite(fine.inlier_rmse_) || fine.inlier_rmse_ > .075)
-        throw std::runtime_error("Unreliable 3D alignment");
+        return reject();
 
     // ICP maps current points into the previous camera's coordinate system.
     // Point-to-plane distances barely change for motion parallel to every
@@ -42,22 +63,35 @@ Estimate Tracker3D::update(const DepthFrame& frame) {
     Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> axes(support / fine.correspondence_set_.size());
     Pose3D step(fine.transformation_);
     if (axes.info() != Eigen::Success || axes.eigenvalues()[1] < .01)
-        throw std::runtime_error("Too few independent surface directions");
+        return reject();
     const bool assisted = axes.eigenvalues()[0] < .01;
     if (assisted) {
         if (!haveMotion || assistedSteps >= 2)
-            throw std::runtime_error("Insufficient geometry for sustained tracking");
+            return reject();
         const Eigen::Vector3d weak = axes.eigenvectors().col(0);
         step.translation() += weak * weak.dot(motion.translation() - step.translation());
         fine = reg::EvaluateRegistration(current, previous, .10, step.matrix());
         if (fine.fitness_ < .45 || !std::isfinite(fine.inlier_rmse_) || fine.inlier_rmse_ > .075)
-            throw std::runtime_error("Insufficient overlap after motion correction");
+            return reject();
     }
+    // A match across a gap must be local, independently constrained and
+    // supported in both directions, even when a small occluder fits a wall.
+    if (recovering) {
+        if (step.translation().norm() > .65 ||
+            Eigen::AngleAxisd(step.linear()).angle() > 32 * std::acos(-1.) / 180.)
+            return reject();
+        const auto reverse = reg::EvaluateRegistration(previous, current, .10, step.inverse().matrix());
+        if (reverse.fitness_ < .60) return reject();
+    }
+    misses = 0;
     assistedSteps = assisted ? assistedSteps + 1 : 0;
-    haveMotion = true;
-    motion = step;
-    pose = pose * motion;
+    // The recovery step spans several frames. Never reuse it as one frame of velocity.
+    haveMotion = !recovering;
+    motion = recovering ? Pose3D::Identity() : step;
+    pose = pose * step;
     previous = std::move(current);
-    return {pose, fine.fitness_, fine.inlier_rmse_, assisted};
+    const auto state = recovering ? TrackingState::Recovered :
+                       assisted ? TrackingState::Assisted : TrackingState::Tracking;
+    return {pose, fine.fitness_, fine.inlier_rmse_, state};
 }
 }

@@ -2,11 +2,21 @@
 #include "geometry3d.hpp"
 
 namespace atlas {
+// Numeric values are part of the ATV2 viewer protocol and trajectory CSV.
+enum class TrackingState : std::uint8_t {
+    Tracking = 0, Assisted = 1, Uncertain = 2, Lost = 3, Recovered = 4,
+    RestartRequired = 5, Waiting = 6
+};
+
 struct Estimate {
     Pose3D pose;  // Current camera to first camera.
     double overlap;
     double rmse;  // Distance between matched points in meters.
-    bool assisted = false;
+    TrackingState state = TrackingState::Tracking;
+    bool accepted() const {
+        return state == TrackingState::Tracking || state == TrackingState::Assisted ||
+               state == TrackingState::Recovered;
+    }
 };
 
 class Tracker3D {
@@ -16,6 +26,8 @@ public:
     const Cloud& lastScan() const { return previous; }
 
 private:
+    Estimate reject();
+    int misses = 0;
     Cloud previous;
     bool haveMotion = false;
     int assistedSteps = 0;

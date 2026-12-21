@@ -10,7 +10,7 @@ from time import perf_counter
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from live_view import scans
+from live_view import scans, STATES
 from tracking import mapped_frames
 from tum_walk import inputs, reference_poses, write_clip, ROOT
 
@@ -33,7 +33,7 @@ def spatial(path):
     if not np.array_equal(rows[:, 0], np.arange(len(rows))):
         raise ValueError("Missing or out-of-order C++ poses")
     return rows[:, 1:4], Rotation.from_quat(rows[:, 4:8]), [
-        "Motion assisted" if flag else "Tracking" for flag in rows[:, 10]]
+        STATES[int(state)] for state in rows[:, 11]]
 
 
 def rms(values):
@@ -113,7 +113,7 @@ def run(download, runs):
     for name, result in results.items():
         values = score(reference, result, clouds)
         metrics[name] = values
-        held = sum(s.startswith(("Lost", "Uncertain")) for s in result[2])
+        held = sum(s.startswith(("Lost", "Uncertain", "Waiting")) for s in result[2])
         print(name, "seconds", elapsed[name], "FPS", len(times)/np.median(elapsed[name]),
               "held", held, "assisted", result[2].count("Motion assisted"))
         print("RMS XZ cm, XYZ cm, angle deg, point placement cm, yaw deg:", np.sqrt((values**2).mean(axis=0)))

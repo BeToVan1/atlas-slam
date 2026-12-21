@@ -19,7 +19,12 @@ from tracking import mapped_frames
 
 
 TRACKER = Path(__file__).parent / "build/geometry/Release/atlas_track.exe"
-HEADER = struct.Struct("=4sQIB")  # magic, sequence, point count, motion assistance
+HEADER = struct.Struct("=4sQIB")  # magic, sequence, point count, tracking state
+
+
+STATES = ("Tracking", "Motion assisted", "Uncertain", "Lost", "Recovered",
+          "Lost - restart required", "Waiting for valid depth")
+ACCEPTED = {0, 1, 4}
 
 
 class DisplayFrame(NamedTuple):
@@ -33,8 +38,9 @@ def read_frames(pipe):
     while header := pipe.read(HEADER.size):
         if len(header) != HEADER.size:
             raise ValueError("Incomplete pose header")
-        magic, sequence, count, assisted = HEADER.unpack(header)
-        if magic != b"ATV1" or not 0 < count <= 16 * 1024 * 1024 or assisted > 1:
+        magic, sequence, count, state = HEADER.unpack(header)
+        if (magic != b"ATV2" or count > 16 * 1024 * 1024 or state >= len(STATES)
+                or (count > 0) != (state in ACCEPTED)):
             raise ValueError("Invalid viewer packet")
         size = (12 + 3 * count) * 8
         packet = pipe.read(size)
@@ -44,7 +50,7 @@ def read_frames(pipe):
         if not np.isfinite(values).all():
             raise ValueError("Non-finite viewer data")
         yield DisplayFrame(sequence, values[:12].reshape(3, 4), values[12:].reshape(-1, 3),
-                           "Motion assisted" if assisted else "Tracking")
+                           STATES[state])
 
 
 def spatial_frames(recording=None):
@@ -63,14 +69,15 @@ def spatial_frames(recording=None):
 
 
 def display_frames(recording, planar, demo, tum):
-    if tum:
+    if tum or demo:
         from tum_walk import inputs, write_clip
         with TemporaryDirectory() as folder:
             clip = Path(folder) / "kinect.atlas"
-            write_clip(inputs(False)[1], clip)
+            files = inputs(False)[1]
+            write_clip(files[:24] if demo else files, clip, blocked=(8, 9) if demo else ())
             yield from display_frames(clip, planar, False, False)
     elif planar:
-        source = loss_demo() if demo else scans(recording)
+        source = scans(recording)
         try:
             for seq, (x, z, yaw), cloud, status in mapped_frames(source):
                 rotation = Rotation.from_euler("y", yaw).as_matrix()
@@ -103,18 +110,6 @@ def scans(recording=None, *, exe=Path(__file__).parent / "build/Debug/atlas.exe"
         finally:
             if proc.poll() is None:
                 proc.terminate()
-
-
-def loss_demo():
-    # Reuse the cached real sequence. Simulate two blocked frames in memory only.
-    from tum_walk import inputs, project
-    from PIL import Image
-    for index, file in enumerate(inputs(False)[1][:24]):
-        with Image.open(file) as image:
-            points = project(np.asarray(image))
-        if index in (8, 9):
-            points[:] = np.nan
-        yield index, points
 
 
 class Scene(QWidget):
@@ -225,7 +220,7 @@ class Viewer(QWidget):
             QSlider::groove:horizontal {height:4px;background:#3d526a}
             QSlider::handle:horizontal {background:#65efdc;width:14px;margin:-5px 0;border-radius:7px}
         """)
-        planar = planar or demo or not TRACKER.exists()
+        planar = planar or not TRACKER.exists()
         self.stream = display_frames(recording, planar, demo, tum)
         # Only this worker advances the generators. Qt owns the scene and widgets.
         self.tracker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ICP")
@@ -290,8 +285,10 @@ class Viewer(QWidget):
         x, y, z = pose[:, 3]
         yaw, neg_pitch, roll = Rotation.from_matrix(pose[:, :3]).as_euler("YXZ", degrees=True)
         count = len(cloud) if self.scene.solo else sum(len(f.cloud) for f in self.scene.frames[:index+1])
-        if not len(cloud):
+        if not len(cloud) and not status.startswith("Waiting"):
             status += " (pose held)"
+        color = "#ffb55c" if not len(cloud) else "#65efdc" if status == "Recovered" else "#d2e0ef"
+        self.stats.setStyleSheet(f"color: {color}")
         self.stats.setText(f"Frame {seq:02}   {status}   {count:,} points     "
                            f"X {x:+.2f}   Y {y:+.2f}   Z {z:+.2f} m     "
                            f"Yaw {yaw:+.1f}°   Pitch {-neg_pitch:+.1f}°   Roll {roll:+.1f}°")

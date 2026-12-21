@@ -16,8 +16,9 @@ from live_view import HEADER, TRACKER, read_frames, read_points, scans, spatial_
 
 class ViewerTests(unittest.TestCase):
     def test_incomplete_viewer_packets(self):
-        header = HEADER.pack(b"ATV1", 4, 3, 0)
-        for packet in (header[:-1], header + bytes(12*8), b"BAD!" + header[4:]):
+        header = HEADER.pack(b"ATV2", 4, 3, 0)
+        for packet in (header[:-1], header + bytes(12*8), b"BAD!" + header[4:],
+                       HEADER.pack(b"ATV2", 4, 3, 3), HEADER.pack(b"ATV2", 4, 0, 0)):
             with self.assertRaises(ValueError):
                 list(read_frames(BytesIO(packet)))
 
@@ -40,19 +41,25 @@ class ViewerTests(unittest.TestCase):
             data = path.read_bytes()
             start = 8 + 1 + struct.calcsize("=Qii4d") + 3072*8
             blank = b"F" + struct.pack("=Qii4d", 1, 64, 48, 40, 40, 32, 24) + bytes(3072*8)
-            path.write_bytes(data[:start] + blank + b"E")
+            repeat = b"F" + struct.pack("=Q", 3) + data[17:start]
+            second = b"F" + struct.pack("=Q", 2) + blank[9:]
+            path.write_bytes(data[:start] + blank + second + repeat + b"E")
             app = QApplication.instance() or QApplication([])
             view = Viewer(path)
             try:
                 view.pause()
-                view.pending.result(timeout=5)
-                view.advance()
-                with self.assertRaisesRegex(ValueError, "Insufficient valid depth"):
+                for expected in ("Tracking", "Uncertain", "Lost", "Recovered"):
                     view.pending.result(timeout=5)
-                view.advance()
-                self.assertEqual(len(view.scene.frames), 1)
-                self.assertFalse(view.play.isEnabled())
-                self.assertIn("Tracking stopped", view.stats.text())
+                    view.advance()
+                    self.assertIn(expected, view.stats.text())
+                frames = view.scene.frames
+                self.assertEqual([len(f.cloud) for f in frames], [3072, 0, 0, 3072])
+                self.assertTrue(view.play.isEnabled())
+                view.select(2)
+                self.assertIn("pose held", view.stats.text())
+                self.assertIn("3,072 points", view.stats.text())
+                view.select(3)
+                self.assertIn("6,144 points", view.stats.text())
             finally:
                 view.close()
 

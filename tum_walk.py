@@ -64,13 +64,15 @@ def sampled_depth(raw):
     return raw[5::10, 5::10] / 5000.0
 
 
-def write_clip(files, path):
+def write_clip(files, path, *, blocked=()):
     # The C++ recording reader expects zero for missing depth and native doubles.
     with path.open("xb") as out:
         out.write(b"ATLAS01\0")
         for index, file in enumerate(files):
             with Image.open(file) as image:
                 z = sampled_depth(np.asarray(image))
+            if index in blocked:
+                z.fill(0)
             out.write(b"F" + struct.pack("=Qii4d", index, 64, 48, *SAMPLED_K))
             out.write(z.tobytes())
         out.write(b"E")

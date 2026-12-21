@@ -46,6 +46,7 @@ DepthFrame render(const Pose3D& camera, int sequence) {
 }
 
 int main() try {
+    using State = atlas::TrackingState;
     SimulatedCamera camera;
     camera.start();
     atlas::Tracker3D tracker;
@@ -57,7 +58,8 @@ int main() try {
         const auto truth = cameraPose({p.x,p.y,p.z}, p.yawDegrees, 0, 0);
         if (!walk.count) origin = truth;
         walk.add(estimate.pose, origin.inverse() * truth);
-        if (estimate.assisted) std::cout << "Motion assisted frame " << frame->sequence << '\n';
+        if (!estimate.accepted()) return 1;
+        if (estimate.state == State::Assisted) std::cout << "Motion assisted frame " << frame->sequence << '\n';
     }
     camera.stop();
     if (walk.count != 36) throw std::runtime_error("Incomplete walk");
@@ -69,18 +71,40 @@ int main() try {
     for (int i = 0; i < 9; ++i) {
         const auto relative = cameraPose({.025*i, .015*i, .02*i}, i, .8*i, -.65*i);
         const auto estimate = handheld.update(render(start * relative, i));
+        if (!estimate.accepted()) return 1;
         mixed.add(estimate.pose, relative);
     }
     mixed.report("Six-axis walk", .04, .8);
 
     DepthFrame blank{0,64,48,{40,40,32,24},std::vector<double>(3072, 0)};
-    try { handheld.update(blank); return 2; }
-    catch (const std::runtime_error&) {}
-    atlas::Tracker3D wall;
-    std::fill(blank.meters.begin(), blank.meters.end(), 2.);
-    wall.update(blank);
-    try { wall.update(blank); return 3; }
-    catch (const std::runtime_error&) {}
+    atlas::Tracker3D recovery;
+    if (recovery.update(blank).state != State::Waiting) return 2;
+    auto wall = blank;
+    std::fill(wall.meters.begin(), wall.meters.end(), 2.);
+    if (recovery.update(wall).state != State::Waiting) return 3;
+    if (!recovery.update(render(start, 1)).accepted()) return 4;
+    const auto trusted = recovery.update(render(start * cameraPose({.03,0,0}, 1,0,0), 2));
+    if (!trusted.accepted()) return 5;
+    const auto uncertain = recovery.update(blank);
+    const auto lost = recovery.update(blank);
+    if (uncertain.state != State::Uncertain || lost.state != State::Lost ||
+        uncertain.pose.matrix() != trusted.pose.matrix() || lost.pose.matrix() != trusted.pose.matrix())
+        return 6;
+
+    // Valid depth at an unrelated distance cannot re-establish tracking.
+    std::fill(wall.meters.begin(), wall.meters.end(), 12.);
+    if (recovery.update(wall).state != State::Lost) return 7;
+    const auto relative = cameraPose({.06,.01,0}, 2,1,-1);
+    const auto back = recovery.update(render(start * relative, 6));
+    if (back.state != State::Recovered || (back.pose.translation()-relative.translation()).norm() > .02)
+        return 8;
+    if (recovery.update(render(start * relative, 7)).state != State::Tracking) return 9;
+
+    for (int miss = 1; miss <= 5; ++miss) {
+        const auto held = recovery.update(blank);
+        if (held.accepted() || (held.state == State::RestartRequired) != (miss == 5)) return 10;
+    }
+    if (recovery.update(render(start * relative, 13)).state != State::RestartRequired) return 11;
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

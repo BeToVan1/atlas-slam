@@ -14,21 +14,21 @@
 #include <stdexcept>
 
 // Local binary stream. Write fields explicitly to avoid struct padding and
-// Eigen's column-major layout. One packet per accepted frame.
+// Eigen's column-major layout. Rejected frames carry only the held pose and state.
 void sendFrame(std::uint64_t sequence, const atlas::Estimate& result, const atlas::Cloud& scan) {
-    const std::uint32_t count = static_cast<std::uint32_t>(scan.points_.size());
-    std::cout.write("ATV1", 4);
+    const std::uint32_t count = result.accepted() ? static_cast<std::uint32_t>(scan.points_.size()) : 0;
+    std::cout.write("ATV2", 4);
     std::cout.write(reinterpret_cast<const char*>(&sequence), sizeof(sequence));
     std::cout.write(reinterpret_cast<const char*>(&count), sizeof(count));
-    std::cout.put(result.assisted ? 1 : 0);
+    std::cout.put(static_cast<char>(result.state));
 
     std::vector<double> data;
-    data.reserve(12 + 3 * scan.points_.size());
+    data.reserve(12 + 3 * count);
     for (int row = 0; row < 3; ++row)
         for (int col = 0; col < 4; ++col)
             data.push_back(result.pose.matrix()(row, col));
-    for (const auto& point : scan.points_) {
-        const Eigen::Vector3d world = result.pose * point;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const Eigen::Vector3d world = result.pose * scan.points_[i];
         data.insert(data.end(), world.data(), world.data() + 3);
     }
     std::cout.write(reinterpret_cast<const char*>(data.data()), data.size() * sizeof(double));
@@ -49,8 +49,9 @@ int main(int argc, char** argv) try {
 
     atlas::Tracker3D tracker;
     camera->start();
-    if (!viewer) std::cout << std::setprecision(12) << "frame,x,y,z,qx,qy,qz,qw,overlap,rmse_m,assisted\n";
+    if (!viewer) std::cout << std::setprecision(12) << "frame,x,y,z,qx,qy,qz,qw,overlap,rmse_m,assisted,state\n";
     int count = 0;
+    bool anchored = false;
     while (auto frame = camera->capture()) {
         const auto result = tracker.update(*frame);
         if (viewer) {
@@ -63,9 +64,11 @@ int main(int argc, char** argv) try {
         const Eigen::Quaterniond q(result.pose.linear());
         std::cout << frame->sequence << ',' << t.x() << ',' << t.y() << ',' << t.z()
                   << ',' << q.x() << ',' << q.y() << ',' << q.z() << ',' << q.w();
-        if (count == 0) std::cout << ",,"; // No pairwise fit for the origin.
+        if (!anchored || !result.accepted()) std::cout << ",,";
         else std::cout << ',' << result.overlap << ',' << result.rmse;
-        std::cout << ',' << result.assisted << '\n';
+        anchored = anchored || result.accepted();
+        std::cout << ',' << (result.state == atlas::TrackingState::Assisted)
+                  << ',' << static_cast<int>(result.state) << '\n';
         ++count;
     }
     camera->stop();
