@@ -1,6 +1,7 @@
 """python live_view.py [recordings/walk.atlas]  (Python 3.10+, NumPy, SciPy, PyQt5)"""
 import sys
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from itertools import tee
 from pathlib import Path
 
@@ -135,6 +136,9 @@ class Viewer(QWidget):
         """)
         self.source = scans(recording)
         self.stream = mapped_frames(self.source)
+        # Only this worker advances the generators. Qt owns the scene and widgets.
+        self.tracker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ICP")
+        self.pending = self.tracker.submit(next, self.stream, None)
         self.done = False
         self.scene = Scene()
         layout = QVBoxLayout(self)
@@ -209,9 +213,17 @@ class Viewer(QWidget):
         if self.scene.index < len(self.scene.frames)-1:
             self.slider.setValue(self.scene.index+1)
             return
+        if self.done or not self.pending.done():
+            return  # Let Qt keep servicing mouse events while ICP works.
         try:
-            self.scene.frames.append(next(self.stream))
-        except StopIteration:
+            frame = self.pending.result()
+        except Exception as error:
+            self.pause()
+            self.play.setEnabled(False)
+            self.stats.setText("Tracking stopped: " + str(error))
+            self.tracker.submit(self.source.close)
+            return
+        if frame is None:
             self.done = True
             self.pause()
             self.play.setText("Replay")
@@ -219,11 +231,8 @@ class Viewer(QWidget):
                 self.stats.setText("No frames in recording.")
                 self.play.setEnabled(False)
             return
-        except (ValueError, OSError) as error:
-            self.pause()
-            self.play.setEnabled(False)
-            self.stats.setText("Tracking stopped: " + str(error))
-            return
+        self.scene.frames.append(frame)
+        self.pending = self.tracker.submit(next, self.stream, None)
         index = len(self.scene.frames)-1
         self.slider.setMaximum(index)
         self.slider.setValue(index)
@@ -232,7 +241,9 @@ class Viewer(QWidget):
 
     def closeEvent(self, event):
         self.pause()
-        self.source.close()
+        # Queue cleanup after any in-flight next(). Closing a running generator is unsafe.
+        self.tracker.submit(self.source.close)
+        self.tracker.shutdown(wait=False)
         super().closeEvent(event)
 
 

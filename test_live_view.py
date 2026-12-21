@@ -2,10 +2,12 @@
 import subprocess
 import tempfile
 import unittest
+from threading import Event
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtWidgets import QApplication
 from live_view import scans, Viewer
 
@@ -31,6 +33,7 @@ class ViewerTests(unittest.TestCase):
             try:
                 view.pause()
                 for _ in range(37):
+                    view.pending.result(timeout=10)
                     view.advance()
                 self.assertTrue(view.done)
                 self.assertEqual(len(view.scene.frames), 36)
@@ -46,6 +49,33 @@ class ViewerTests(unittest.TestCase):
                 self.assertFalse(view.grab().isNull())
             finally:
                 view.close()
+
+    def test_busy_tracker_leaves_qt_responsive(self):
+        started, release, closed = Event(), Event(), Event()
+
+        def slow_source():
+            try:
+                started.set()
+                release.wait(5)
+                yield 0, np.zeros((3072, 3))
+            finally:
+                closed.set()
+
+        app = QApplication.instance() or QApplication([])
+        with patch("live_view.scans", return_value=slow_source()):
+            view = Viewer()
+        try:
+            self.assertTrue(started.wait(2))
+            view.advance()
+            QTimer.singleShot(0, view.pause)
+            app.processEvents()
+            self.assertFalse(view.timer.isActive())
+            self.assertFalse(view.pending.done())
+            self.assertFalse(view.scene.frames)
+        finally:
+            view.close()
+            release.set()
+        self.assertTrue(closed.wait(2))
 
     def test_missing_recording(self):
         with self.assertRaisesRegex(ValueError, "Cannot open recording"):

@@ -1,3 +1,4 @@
+#include "capture_stream.hpp"
 #include "recording.hpp"
 #include "simulated_camera.hpp"
 #ifdef ATLAS_WITH_DEPTHAI
@@ -168,8 +169,9 @@ void preview(Camera& source, int limit = std::numeric_limits<int>::max()) {
 
 // One line per scan. The current surface tracker expects a dense 64 x 48 grid.
 void streamPoints(Camera& source) {
+    CaptureStream stream(source);
     std::cout << std::setprecision(17);
-    while (auto frame = source.capture()) {
+    while (auto frame = stream.next()) {
         if (frame->width != 64 || frame->height != 48)
             throw std::runtime_error("Tracking requires 64 x 48 recordings.");
         std::cout << frame->sequence;
@@ -182,6 +184,7 @@ void streamPoints(Camera& source) {
             }
         }
         std::cout << std::endl;
+        if (!std::cout) break;
     }
 }
 
@@ -194,7 +197,6 @@ int main(int argc, char** argv) try {
         std::unique_ptr<Camera> source;
         if (argc == 3) source = std::make_unique<PlaybackCamera>(argv[2]);
         else source = std::make_unique<SimulatedCamera>();
-        source->start();
         streamPoints(*source);
         return 0;
     }

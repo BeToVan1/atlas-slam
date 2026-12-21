@@ -1,7 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
 project(Atlas LANGUAGES CXX)
 
-add_library(atlas_camera src/simulated_camera.cpp src/recording.cpp)
+find_package(Threads REQUIRED)
+add_library(atlas_camera src/simulated_camera.cpp src/recording.cpp src/capture_stream.cpp)
+target_link_libraries(atlas_camera PUBLIC Threads::Threads)
 target_include_directories(atlas_camera PUBLIC src)
 target_compile_features(atlas_camera PUBLIC cxx_std_17)
 
@@ -21,6 +23,11 @@ add_executable(atlas_motion src/motion.cpp)
 target_compile_features(atlas_motion PRIVATE cxx_std_17)
 
 if(BUILD_TESTING)
+    add_executable(capture_stream_test tests/capture_stream_test.cpp)
+    target_link_libraries(capture_stream_test PRIVATE atlas_camera)
+    add_test(NAME capture_stream COMMAND capture_stream_test)
+    set_tests_properties(capture_stream PROPERTIES TIMEOUT 10)
+
     add_executable(recording_test tests/recording_test.cpp)
     target_link_libraries(recording_test PRIVATE atlas_camera)
     add_test(NAME recording_roundtrip COMMAND recording_test)
