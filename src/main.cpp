@@ -1,3 +1,4 @@
+#include "recording.hpp"
 #include "simulated_camera.hpp"
 #ifdef ATLAS_WITH_DEPTHAI
 #include "oak_camera.hpp"
@@ -168,7 +169,33 @@ void preview(Camera& source, int limit = std::numeric_limits<int>::max()) {
 int main(int argc, char** argv) try {
     if (argc == 2 && std::string(argv[1]) == "--check-room") return checkRoom() ? 0 : 1;
     if (argc == 2 && std::string(argv[1]) == "--check-errors") return checkErrors() ? 0 : 1;
-    if (argc == 2 && std::string(argv[1]) == "--oak-preview") {
+    const std::string mode = argc > 1 ? argv[1] : "";
+    if (mode == "--record" || mode == "--play" || mode == "--oak-record") {
+        if (argc != 3) throw std::runtime_error("Usage: atlas " + mode + " FILE");
+        if (mode == "--play") {
+            PlaybackCamera playback(argv[2]);
+            playback.start();
+            preview(playback);
+            return 0;
+        }
+        std::unique_ptr<Camera> source;
+        if (mode == "--oak-record") {
+#ifdef ATLAS_WITH_DEPTHAI
+            source = makeOakCamera();
+#else
+            throw std::runtime_error("Rebuild with -DATLAS_WITH_DEPTHAI=ON for OAK recording.");
+#endif
+        } else {
+            source = std::make_unique<SimulatedCamera>();
+        }
+        source->start();
+        const auto limit = mode == "--oak-record" ? 30 : std::numeric_limits<std::size_t>::max();
+        const auto count = recordFrames(*source, argv[2], limit);
+        source->stop();
+        std::cout << "Recorded " << count << " frames to " << argv[2] << '\n';
+        return 0;
+    }
+    if (argc == 2 && mode == "--oak-preview") {
 #ifdef ATLAS_WITH_DEPTHAI
         auto oak = makeOakCamera();
         oak->start();

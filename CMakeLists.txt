@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 project(Atlas LANGUAGES CXX)
 
-add_library(atlas_camera src/simulated_camera.cpp)
+add_library(atlas_camera src/simulated_camera.cpp src/recording.cpp)
 target_include_directories(atlas_camera PUBLIC src)
 target_compile_features(atlas_camera PUBLIC cxx_std_17)
 
@@ -21,6 +21,10 @@ add_executable(atlas_motion src/motion.cpp)
 target_compile_features(atlas_motion PRIVATE cxx_std_17)
 
 if(BUILD_TESTING)
+    add_executable(recording_test tests/recording_test.cpp)
+    target_link_libraries(recording_test PRIVATE atlas_camera)
+    add_test(NAME recording_roundtrip COMMAND recording_test)
+
     add_executable(camera_test tests/camera_test.cpp)
     target_link_libraries(camera_test PRIVATE atlas_camera)
     add_test(NAME camera_contract COMMAND camera_test)
