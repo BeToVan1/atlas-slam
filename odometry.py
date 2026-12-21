@@ -16,8 +16,13 @@ OFFSETS = np.array([(x, 0, z) for x in np.arange(-.45, .46, .15)
                     for z in (-.2, 0., .2)])
 
 def coarse_guess(reference, scan):
-    tree = cKDTree(reference)
+    # Keep holes in the organized grid until after sampling and normal estimation.
     sample = scan.reshape(48,64,3)[::5,::5].reshape(-1,3)
+    sample = sample[np.isfinite(sample).all(axis=1)]
+    reference = reference[np.isfinite(reference).all(axis=1)]
+    if len(sample) < 3 or len(reference) < 30:
+        raise ValueError("Insufficient valid depth")
+    tree = cKDTree(reference)
     # Rotate 13 times. Broadcast each rotated sample across all 21 translations.
     rotated = np.stack([place(sample, (0, 0, yaw)) for yaw in ANGLES])
     candidates = rotated[:, None, :, :] + OFFSETS[None, :, None, :]
@@ -34,6 +39,10 @@ def surface_fit(reference, scan, seed, prior):
     normal = np.cross(across,down)
     length = np.linalg.norm(normal,axis=2)
     valid = (length > 1e-9) & (np.linalg.norm(down,axis=2)<.16) & (np.linalg.norm(across,axis=2)<.16)
+    valid &= np.isfinite(grid).all(axis=2)
+    scan = scan[np.isfinite(scan).all(axis=1)]
+    if valid.sum() < 30 or len(scan) < 30:
+        raise ValueError("Insufficient valid depth")
     target = grid[valid]
     normals = normal[valid] / length[valid,None]
     tree = cKDTree(target)
