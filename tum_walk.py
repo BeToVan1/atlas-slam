@@ -53,17 +53,25 @@ def inputs(download):
     return rows[:, 0].astype(float), [ROOT / name for name in names]
 
 
-def project(raw):
+# Registered depth sampled at original pixels (5 + 10*u, 5 + 10*v).
+SAMPLED_K = (520.9/10, 521.0/10, (325.1-5)/10, (249.7-5)/10)
+
+
+def sampled_depth(raw):
     if raw.shape != (480, 640):
         raise ValueError("Expected a 640 x 480 depth image")
-    # Use the original pixel coordinates with the registered color intrinsics.
-    v, u = np.mgrid[5:480:10, 5:640:10]
-    z = raw[v, u] / 5000.0
+    return raw[5::10, 5::10] / 5000.0
+
+
+def project(raw):
+    z = sampled_depth(raw)
+    v, u = np.indices(z.shape)
+    fx, fy, cx, cy = SAMPLED_K
     z[z == 0] = np.nan
-    return np.stack(((u-325.1)*z/520.9, (249.7-v)*z/521.0, z), axis=-1).reshape(-1, 3)
+    return np.stack(((u-cx)*z/fx, (cy-v)*z/fy, z), axis=-1).reshape(-1, 3)
 
 
-def reference_path(times, truth):
+def reference_poses(times, truth):
     # TUM stores camera-to-world transforms. Interpolate at the depth timestamps.
     # fr2/xyz has repeated timestamps. Keep the first pose for each time.
     truth = truth[np.r_[True, np.diff(truth[:, 0]) != 0]]
@@ -78,7 +86,15 @@ def reference_path(times, truth):
     # Express both trajectories in frame zero. X right and Z forward match ATLAS.
     origin = rotations[0].inv()
     offsets = origin.apply(positions - positions[0])
-    forward = (origin * rotations).apply([0, 0, 1])
+    # TUM camera Y points down. Change both input and output bases for rotations.
+    flip = np.diag([1., -1., 1.])
+    relative = (origin * rotations).as_matrix()
+    return offsets @ flip, Rotation.from_matrix(flip @ relative @ flip)
+
+
+def reference_path(times, truth):
+    offsets, rotations = reference_poses(times, truth)
+    forward = rotations.apply([0, 0, 1])
     yaw = np.arctan2(forward[:, 0], forward[:, 2])
     return np.column_stack((offsets[:, 0], offsets[:, 2], yaw))
 

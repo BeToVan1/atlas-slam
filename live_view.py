@@ -23,8 +23,7 @@ def read_points(pipe):
         yield sequence, np.frombuffer(packet, dtype=np.float64, offset=8).reshape(-1, 3)
 
 
-def scans(recording=None):
-    exe = Path(__file__).parent / "build/Debug/atlas.exe"
+def scans(recording=None, *, exe=Path(__file__).parent / "build/Debug/atlas.exe"):
     command = [str(exe), "--points-binary"]
     if recording:
         command.append(recording)
