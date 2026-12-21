@@ -1,0 +1,68 @@
+#include "voxel_map.hpp"
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <stdexcept>
+
+namespace atlas {
+void* MapMemory::do_allocate(std::size_t bytes, std::size_t alignment) {
+    void* p = std::pmr::new_delete_resource()->allocate(bytes, alignment);
+    current += bytes;
+    peak = std::max(peak, current);
+    return p;
+}
+
+void MapMemory::do_deallocate(void* p, std::size_t bytes, std::size_t alignment) {
+    current -= bytes;
+    std::pmr::new_delete_resource()->deallocate(p, bytes, alignment);
+}
+
+VoxelMap::VoxelMap(double meters) : width(meters), cells(&usage) {
+    if (!std::isfinite(width) || width <= 0)
+        throw std::invalid_argument("Voxel width must be finite and positive");
+}
+
+std::size_t VoxelMap::Hash::operator()(const Key& key) const noexcept {
+    std::size_t hash = 0;
+    for (int index : key)
+        hash ^= std::hash<int>{}(index) + 0x9e3779b9u + (hash << 6) + (hash >> 2);
+    return hash;
+}
+
+void VoxelMap::integrate(const Estimate& result, const Cloud& scan) {
+    if (!result.accepted()) return; // lastScan() still contains the previous scan.
+    for (const auto& point : scan.points_) {
+        const Eigen::Vector3d world = result.pose * point;
+        if (!world.allFinite()) continue;
+        Key key;
+        for (int axis = 0; axis < 3; ++axis) {
+            const double index = std::floor(world[axis] / width);
+            if (index < std::numeric_limits<int>::min() || index > std::numeric_limits<int>::max())
+                throw std::out_of_range("Point outside voxel index range");
+            key[axis] = static_cast<int>(index);
+        }
+        auto& cell = cells[key];
+        ++cell.count;
+        cell.mean += (world - cell.mean) / static_cast<double>(cell.count);
+        ++observations;
+    }
+}
+
+void VoxelMap::save(const std::string& path) const {
+    if (cells.empty()) throw std::runtime_error("No accepted points to export");
+    if (std::filesystem::exists(path)) throw std::runtime_error("Output already exists: " + path);
+    // Stream centroids directly to disk without building another full cloud.
+    std::ofstream out(path, std::ios::binary);
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    out << "ply\nformat ascii 1.0\ncomment ATLAS coordinates in meters\nelement vertex "
+        << size() << "\nproperty double x\nproperty double y\nproperty double z\nend_header\n"
+        << std::setprecision(17);
+    forEachPoint([&](const Eigen::Vector3d& p) {
+        out << p.x() << ' ' << p.y() << ' ' << p.z() << '\n';
+    });
+    out.close();
+}
+}

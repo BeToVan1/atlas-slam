@@ -23,6 +23,31 @@ class ViewerTests(unittest.TestCase):
                 list(read_frames(BytesIO(packet)))
 
     @unittest.skipUnless(TRACKER.exists(), "Build atlas_track in Release first")
+    def test_voxel_export_keeps_one_snapshot(self):
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "room.ply"
+            view = Viewer(export=path, voxel=0.2)
+            try:
+                view.pause()
+                for _ in range(37):
+                    view.pending.result(timeout=5)
+                    view.advance()
+                self.assertTrue(view.done)
+                self.assertFalse(view.slider.isEnabled())
+                frames = view.scene.frames
+                self.assertEqual(len(frames), 36)
+                for old in frames[:-1]:
+                    self.assertEqual(len(old.cloud), 0)
+                    self.assertTrue(old.pose.flags.owndata)
+                lines = path.read_text().splitlines()
+                self.assertIn(f"element vertex {len(frames[-1].cloud)}", lines)
+                xyz = np.loadtxt(lines[lines.index("end_header")+1:])
+                np.testing.assert_array_equal(xyz, frames[-1].cloud)
+            finally:
+                view.close()
+
+    @unittest.skipUnless(TRACKER.exists(), "Build atlas_track in Release first")
     def test_cpp_world_points(self):
         frames = list(spatial_frames())
         self.assertEqual(len(frames), 36)

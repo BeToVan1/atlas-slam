@@ -53,8 +53,10 @@ def read_frames(pipe):
                            STATES[state])
 
 
-def spatial_frames(recording=None):
+def spatial_frames(recording=None, export=None, voxel=0.10):
     command = [TRACKER, "--viewer"]
+    if export:
+        command.extend(["--export", export, "--voxel", str(voxel)])
     if recording:
         command.append(recording)
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -68,14 +70,14 @@ def spatial_frames(recording=None):
                 proc.terminate()
 
 
-def display_frames(recording, planar, demo, tum):
+def display_frames(recording, planar, demo, tum, export=None, voxel=0.10):
     if tum or demo:
         from tum_walk import inputs, write_clip
         with TemporaryDirectory() as folder:
             clip = Path(folder) / "kinect.atlas"
             files = inputs(False)[1]
             write_clip(files[:24] if demo else files, clip, blocked=(8, 9) if demo else ())
-            yield from display_frames(clip, planar, False, False)
+            yield from display_frames(clip, planar, False, False, export, voxel)
     elif planar:
         source = scans(recording)
         try:
@@ -85,7 +87,7 @@ def display_frames(recording, planar, demo, tum):
         finally:
             source.close()
     else:
-        yield from spatial_frames(recording)
+        yield from spatial_frames(recording, export, voxel)
 
 
 def read_points(pipe):
@@ -206,7 +208,7 @@ class Scene(QWidget):
 
 
 class Viewer(QWidget):
-    def __init__(self, recording=None, demo=False, *, planar=False, tum=False):
+    def __init__(self, recording=None, demo=False, *, planar=False, tum=False, export=None, voxel=0.10):
         super().__init__()
         self.setWindowTitle("ATLAS   /   3D room survey")
         self.resize(1120, 790)
@@ -221,7 +223,11 @@ class Viewer(QWidget):
             QSlider::handle:horizontal {background:#65efdc;width:14px;margin:-5px 0;border-radius:7px}
         """)
         planar = planar or not TRACKER.exists()
-        self.stream = display_frames(recording, planar, demo, tum)
+        if planar and export:
+            raise ValueError("PLY export requires the C++ tracker")
+        self.export = export
+        self.snapshot_index = None
+        self.stream = display_frames(recording, planar, demo, tum, export, voxel)
         # Only this worker advances the generators. Qt owns the scene and widgets.
         self.tracker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ICP")
         self.pending = self.tracker.submit(next, self.stream, None)
@@ -245,7 +251,8 @@ class Viewer(QWidget):
         solo = QPushButton("Current scan only")
         solo.setCheckable(True)
         solo.toggled.connect(self.toggle_scan)
-        header.addWidget(solo)
+        if not export:
+            header.addWidget(solo)
         for label, top in [("Top view", True), ("Reset view", False)]:
             button = QPushButton(label)
             button.clicked.connect(lambda _, t=top: self.scene.reset(t))
@@ -261,14 +268,19 @@ class Viewer(QWidget):
         self.play.clicked.connect(self.toggle_play)
         controls.addWidget(self.play)
         self.slider = QSlider(Qt.Horizontal)
+        self.slider.setEnabled(not export)
         self.slider.setRange(0, 0)
         self.slider.sliderPressed.connect(self.pause)
         self.slider.valueChanged.connect(self.select)
         controls.addWidget(self.slider, 1)
-        controls.addWidget(QLabel("  <font color='#65efdc'>● Latest scan</font>   "
+        layer = "Voxel map" if export else "Latest scan"
+        controls.addWidget(QLabel(f"  <font color='#65efdc'>● {layer}</font>   "
                                    "<font color='#ffb55c'>━ Camera path</font>"))
-        layout.addWidget(QLabel("Drag to orbit   ·   Right-drag to pan   ·   Scroll to zoom   ·   "
-                                "Scrub captured frames   ·   Grid spacing 1 m"))
+        mode = f"Exporting {voxel:g} m voxels to {export}" if export else "Scrub captured frames"
+        self.hint = QLabel("Drag to orbit   \u00b7   Right-drag to pan   \u00b7   Scroll to zoom   \u00b7   "
+                           f"Grid spacing 1 m   \u00b7   {mode}")
+        self.hint.setTextFormat(Qt.PlainText)
+        layout.addWidget(self.hint)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.advance)
         self.timer.start(250)
@@ -318,17 +330,32 @@ class Viewer(QWidget):
         except Exception as error:
             self.pause()
             self.play.setEnabled(False)
+            if self.export:
+                self.hint.setText("Export stopped")
             self.stats.setText("Tracking stopped: " + str(error))
             self.tracker.submit(self.stream.close)
             return
         if frame is None:
             self.done = True
             self.pause()
-            self.play.setText("Replay")
+            if self.export:
+                self.play.setText("Saved")
+                self.play.setEnabled(False)
+                self.hint.setText(f"Saved {self.export}   |   Drag to orbit, right-drag to pan, scroll to zoom")
+            else:
+                self.play.setText("Replay")
             if not self.scene.frames:
                 self.stats.setText("No frames in recording.")
                 self.play.setEnabled(False)
             return
+        if self.export and len(frame.cloud):
+            # A rejected frame has no replacement map. Keep the last accepted one.
+            if self.snapshot_index is not None:
+                old = self.scene.frames[self.snapshot_index]
+                # The pose is a view into the same packet as the entire cloud.
+                self.scene.frames[self.snapshot_index] = old._replace(
+                    pose=old.pose.copy(), cloud=np.empty((0, 3)))
+            self.snapshot_index = len(self.scene.frames)
         self.scene.frames.append(frame)
         self.pending = self.tracker.submit(next, self.stream, None)
         index = len(self.scene.frames)-1

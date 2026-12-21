@@ -1,3 +1,5 @@
+#include "voxel_map.hpp"
+#include <filesystem>
 #include "tracker3d.hpp"
 #include "recording.hpp"
 #include "simulated_camera.hpp"
@@ -15,8 +17,11 @@
 
 // Local binary stream. Write fields explicitly to avoid struct padding and
 // Eigen's column-major layout. Rejected frames carry only the held pose and state.
-void sendFrame(std::uint64_t sequence, const atlas::Estimate& result, const atlas::Cloud& scan) {
-    const std::uint32_t count = result.accepted() ? static_cast<std::uint32_t>(scan.points_.size()) : 0;
+void sendFrame(std::uint64_t sequence, const atlas::Estimate& result, const atlas::Cloud& scan,
+               const atlas::VoxelMap* map) {
+    const auto points = map ? map->size() : scan.points_.size();
+    if (points > 16 * 1024 * 1024) throw std::runtime_error("Map exceeds viewer packet limit");
+    const std::uint32_t count = result.accepted() ? static_cast<std::uint32_t>(points) : 0;
     std::cout.write("ATV2", 4);
     std::cout.write(reinterpret_cast<const char*>(&sequence), sizeof(sequence));
     std::cout.write(reinterpret_cast<const char*>(&count), sizeof(count));
@@ -27,39 +32,63 @@ void sendFrame(std::uint64_t sequence, const atlas::Estimate& result, const atla
     for (int row = 0; row < 3; ++row)
         for (int col = 0; col < 4; ++col)
             data.push_back(result.pose.matrix()(row, col));
-    for (std::uint32_t i = 0; i < count; ++i) {
-        const Eigen::Vector3d world = result.pose * scan.points_[i];
+    auto append = [&](const Eigen::Vector3d& world) {
         data.insert(data.end(), world.data(), world.data() + 3);
+    };
+    if (count) {
+        if (map) map->forEachPoint(append);
+        else for (const auto& point : scan.points_) append(result.pose * point);
     }
     std::cout.write(reinterpret_cast<const char*>(data.data()), data.size() * sizeof(double));
     std::cout.flush();
 }
 
 int main(int argc, char** argv) try {
-    const bool viewer = argc > 1 && std::string(argv[1]) == "--viewer";
-    const int file = viewer ? 2 : 1;
-    if (argc > file + 1) throw std::invalid_argument("Usage: atlas_track [--viewer] [recording.atlas]");
+    bool viewer = false, customWidth = false;
+    double width = 0.10;
+    std::string input, output;
+    const char* usage = "Usage: atlas_track [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--viewer") viewer = true;
+        else if (arg == "--export" && i + 1 < argc && output.empty()) {
+            output = argv[++i];
+            if (std::filesystem::path(output).extension() != ".ply") throw std::invalid_argument(usage);
+            if (std::filesystem::exists(output)) throw std::runtime_error("Output already exists: " + output);
+        } else if (arg == "--voxel" && i + 1 < argc && !customWidth) {
+            const std::string value = argv[++i];
+            std::size_t used;
+            width = std::stod(value, &used);
+            if (used != value.size()) throw std::invalid_argument(usage);
+            customWidth = true;
+        } else if (arg.rfind("-", 0) != 0 && input.empty()) input = arg;
+        else throw std::invalid_argument(usage);
+    }
+    std::unique_ptr<atlas::VoxelMap> map;
+    if (!output.empty()) map = std::make_unique<atlas::VoxelMap>(width);
+    else if (customWidth) throw std::invalid_argument(usage);
 #ifdef _WIN32
     if (viewer && _setmode(_fileno(stdout), _O_BINARY) == -1)
         throw std::runtime_error("Cannot open binary output");
 #endif
     std::unique_ptr<Camera> camera;
-    if (argc > file) camera = std::make_unique<PlaybackCamera>(argv[file]);
+    if (!input.empty()) camera = std::make_unique<PlaybackCamera>(input);
     else camera = std::make_unique<SimulatedCamera>();
 
     atlas::Tracker3D tracker;
     camera->start();
-    if (!viewer) std::cout << std::setprecision(12) << "frame,x,y,z,qx,qy,qz,qw,overlap,rmse_m,assisted,state\n";
+    if (!viewer && !map) std::cout << std::setprecision(12) << "frame,x,y,z,qx,qy,qz,qw,overlap,rmse_m,assisted,state\n";
     int count = 0;
     bool anchored = false;
     while (auto frame = camera->capture()) {
         const auto result = tracker.update(*frame);
+        ++count;
+        if (map) map->integrate(result, tracker.lastScan());
         if (viewer) {
-            sendFrame(frame->sequence, result, tracker.lastScan());
-            if (!std::cout) break;
-            ++count;
-            continue;
+            sendFrame(frame->sequence, result, tracker.lastScan(), map.get());
+            if (!std::cout) throw std::runtime_error("Viewer disconnected");
         }
+        if (viewer || map) continue;
         const auto& t = result.pose.translation();
         const Eigen::Quaterniond q(result.pose.linear());
         std::cout << frame->sequence << ',' << t.x() << ',' << t.y() << ',' << t.z()
@@ -69,10 +98,15 @@ int main(int argc, char** argv) try {
         anchored = anchored || result.accepted();
         std::cout << ',' << (result.state == atlas::TrackingState::Assisted)
                   << ',' << static_cast<int>(result.state) << '\n';
-        ++count;
     }
     camera->stop();
     if (!count) throw std::runtime_error("No frames in recording");
+    if (map) {
+        map->save(output);
+        std::cerr << "samples=" << map->samples() << " voxels=" << map->size()
+                  << " raw_xyz_bytes=" << map->samples() * 3 * sizeof(double)
+                  << " map_bytes=" << map->memory().current << " peak_bytes=" << map->memory().peak << '\n';
+    }
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
