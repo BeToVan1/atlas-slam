@@ -58,16 +58,22 @@ def surface_fit(reference, scan, seed, prior):
     return pose
 
 def track(scans, surfaces=False, states=None):
-    path = [np.zeros(3)]
+    return np.array(list(iter_poses(scans, surfaces, states)))
+
+def iter_poses(scans, surfaces=False, states=None):
+    """Estimate one pose at a time, keeping only the previous scan and motion."""
+    from itertools import pairwise
+    pose = np.zeros(3)
     if states is not None and (not surfaces or len(states) != len(scans)-1):
         raise ValueError("Supply one motion state per surface registration")
     prior = None
-    for i, (reference, scan) in enumerate(zip(scans,scans[1:])):
+    yield pose
+    for i, (reference, scan) in enumerate(pairwise(scans)):
         state = "moving" if states is None else states[i]
         if state == "invalid":
             raise ValueError("Insufficient valid depth")
         if state == "likely_still":
-            path.append(path[-1].copy())
+            yield pose.copy()
             continue
         seed = coarse_guess(reference, scan)
         if surfaces:
@@ -79,8 +85,8 @@ def track(scans, surfaces=False, states=None):
                 prior = delta
         else:
             delta = register(reference, scan, seed)[-1][:3]
-        path.append(compose(path[-1], delta))
-    return np.array(path)
+        pose = compose(pose, delta)
+        yield pose
 
 def evaluate(path):
     poses = np.loadtxt(BUILD/'poses.csv',delimiter=',')

@@ -1,0 +1,243 @@
+"""python live_view.py [recordings/walk.atlas]  (Python 3.10+, NumPy, SciPy, PyQt5)"""
+import sys
+import subprocess
+from itertools import tee
+from pathlib import Path
+
+import numpy as np
+from PyQt5.QtCore import Qt, QTimer, QPointF
+from PyQt5.QtGui import QColor, QPainter, QPen, QPolygon
+from PyQt5.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
+                             QLabel, QPushButton, QSlider)
+from odometry import iter_poses, place
+
+
+def scans(recording=None):
+    exe = Path(__file__).parent / "build/Debug/atlas.exe"
+    command = [str(exe), "--points"]
+    if recording:
+        command.append(recording)
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            for line in proc.stdout:
+                if not line.endswith(b"\n"):
+                    break
+                sequence, data = line.split(b" ", 1)
+                points = np.fromstring(data, sep=" ").reshape(3072, 3)
+                yield int(sequence), points
+            if proc.wait():
+                raise ValueError(proc.stderr.read().decode(errors="replace").strip())
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+
+
+def mapped_frames(source):
+    # The tracker and renderer consume the same scan in lockstep.
+    render, track = tee(source)
+    poses = iter_poses((points for _, points in track), surfaces=True)
+    for (sequence, points), pose in zip(render, poses):
+        yield sequence, pose, place(points, pose)
+
+
+class Scene(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.frames = []
+        self.index = 0
+        self.solo = False
+        self.setMinimumSize(640, 360)
+        self.reset()
+
+    def reset(self, top=False):
+        self.angle, self.tilt = (0, np.pi/2) if top else (-.52, .83)
+        self.zoom = 1
+        self.pan = QPointF()
+        self.update()
+
+    def mousePressEvent(self, event):
+        self.anchor = event.pos()
+
+    def mouseMoveEvent(self, event):
+        delta = event.pos() - self.anchor
+        self.anchor = event.pos()
+        if event.buttons() & Qt.RightButton:
+            self.pan += QPointF(delta)
+        else:
+            self.angle += delta.x() * .009
+            self.tilt = np.clip(self.tilt + delta.y() * .009, -1.55, np.pi/2)
+        self.update()
+
+    def wheelEvent(self, event):
+        self.zoom = np.clip(self.zoom * 1.15**(event.angleDelta().y()/120), .3, 6)
+        self.update()
+
+    def paintEvent(self, event):
+        pen = QPainter(self)
+        pen.fillRect(self.rect(), QColor("#08121e"))
+        if not self.frames:
+            return
+        width, height = self.width(), self.height()
+        scale = min(width / 9, height / 7.6) * self.zoom
+        a, b = np.cos(self.angle), np.sin(self.angle)
+        c, d = np.cos(self.tilt), np.sin(self.tilt)
+        # Orthographic view. Center the simulated room relative to the first pose.
+        matrix = scale * np.array([[a, b*d], [0, -c], [b, -a*d]])
+        origin = [width/2 + self.pan.x(), height/2 + self.pan.y()] - np.array([0, 0, 1.25]) @ matrix
+
+        def project(x, y, z):
+            return QPointF(*([x, y, z] @ matrix + origin))
+
+        pen.setPen(QColor("#203348"))
+        for i in range(-4, 5):
+            pen.drawLine(project(i, -1.35, -3), project(i, -1.35, 5))
+            pen.drawLine(project(-4, -1.35, i+1), project(4, -1.35, i+1))
+
+        visible = self.frames[:self.index+1]
+        for i, (_, _, cloud) in enumerate(visible):
+            latest = i == self.index
+            if self.solo and not latest:
+                continue
+            xy = np.rint(cloud @ matrix + origin).astype(np.int32)
+            # Fade the floor and ceiling so interior surfaces remain visible.
+            interior = np.abs(cloud[:, 1]) < 1.32
+            for mask, color, size in [(~interior, "#7435516c", 1), (interior, "#995785ac", 2)]:
+                points = QPolygon()
+                points.setPoints(xy[mask].ravel().tolist())
+                pen.setPen(QPen(QColor("#65efdc" if latest else color), size))
+                pen.drawPoints(points)
+
+        pen.setRenderHint(QPainter.Antialiasing)
+        path = [project(x, 0, z) for _, (x, z, yaw), _ in visible]
+        pen.setPen(QPen(QColor("#ffb55c"), 3))
+        for start, end in zip(path, path[1:]):
+            pen.drawLine(start, end)
+        x, z, yaw = visible[-1][1]
+        pen.drawLine(path[-1], project(x+.65*np.sin(yaw), 0, z+.65*np.cos(yaw)))
+        pen.setBrush(QColor("#08121e"))
+        pen.drawEllipse(path[-1], 6, 6)
+
+
+class Viewer(QWidget):
+    def __init__(self, recording=None):
+        super().__init__()
+        self.setWindowTitle("ATLAS   /   3D room survey")
+        self.resize(1120, 790)
+        self.setStyleSheet("""
+            QWidget {background:#101f30;color:#dae9f5;font:14px 'Segoe UI'}
+            QPushButton {background:#203750;border-radius:5px;padding:7px 14px}
+            QPushButton:hover {background:#36526b}
+            QPushButton:checked, #play {background:#65efdc;color:#08121e}
+            #brand {color:#65efdc;font:bold 17px 'Segoe UI';letter-spacing:3px}
+            #stats {font:14px Consolas;color:#d2e0ef}
+            QSlider::groove:horizontal {height:4px;background:#3d526a}
+            QSlider::handle:horizontal {background:#65efdc;width:14px;margin:-5px 0;border-radius:7px}
+        """)
+        self.source = scans(recording)
+        self.stream = mapped_frames(self.source)
+        self.done = False
+        self.scene = Scene()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        header = QHBoxLayout()
+        layout.addLayout(header)
+        brand = QLabel("ATLAS")
+        brand.setObjectName("brand")
+        header.addWidget(brand)
+        name = Path(recording).name if recording else "Room simulator"
+        header.addWidget(QLabel("   /   " + name + "    ·    Estimated path (ICP)"))
+        header.addStretch()
+        solo = QPushButton("Current scan only")
+        solo.setCheckable(True)
+        solo.toggled.connect(self.toggle_scan)
+        header.addWidget(solo)
+        for label, top in [("Top view", True), ("Reset view", False)]:
+            button = QPushButton(label)
+            button.clicked.connect(lambda _, t=top: self.scene.reset(t))
+            header.addWidget(button)
+        layout.addWidget(self.scene, 1)
+        self.stats = QLabel()
+        self.stats.setObjectName("stats")
+        layout.addWidget(self.stats)
+        controls = QHBoxLayout()
+        layout.addLayout(controls)
+        self.play = QPushButton("Pause")
+        self.play.setObjectName("play")
+        self.play.clicked.connect(self.toggle_play)
+        controls.addWidget(self.play)
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setRange(0, 0)
+        self.slider.sliderPressed.connect(self.pause)
+        self.slider.valueChanged.connect(self.select)
+        controls.addWidget(self.slider, 1)
+        controls.addWidget(QLabel("  <font color='#65efdc'>● Latest scan</font>   "
+                                   "<font color='#ffb55c'>━ Camera path</font>"))
+        layout.addWidget(QLabel("Drag to orbit   ·   Right-drag to pan   ·   Scroll to zoom   ·   "
+                                "Scrub captured frames   ·   Grid spacing 1 m"))
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.advance)
+        self.timer.start(250)
+
+    def toggle_scan(self, checked):
+        self.scene.solo = checked
+        self.select(self.scene.index)
+
+    def select(self, index):
+        if not self.scene.frames:
+            return
+        self.scene.index = index
+        seq, (x, z, yaw), cloud = self.scene.frames[index]
+        count = len(cloud) * (1 if self.scene.solo else index+1)
+        self.stats.setText(f"Frame {seq:02}    {count:,} points    X {x:+.2f} m    "
+                           f"Z {z:+.2f} m    Yaw {(np.degrees(yaw)+180)%360-180:+.1f}°")
+        self.scene.update()
+
+    def pause(self):
+        self.timer.stop()
+        self.play.setText("Play")
+
+    def toggle_play(self):
+        if self.timer.isActive():
+            self.pause()
+            return
+        if self.done and self.slider.value() == self.slider.maximum():
+            self.slider.setValue(0)
+        self.timer.start()
+        self.play.setText("Pause")
+
+    def advance(self):
+        if self.scene.index < len(self.scene.frames)-1:
+            self.slider.setValue(self.scene.index+1)
+            return
+        try:
+            self.scene.frames.append(next(self.stream))
+        except StopIteration:
+            self.done = True
+            self.pause()
+            self.play.setText("Replay")
+            if not self.scene.frames:
+                self.stats.setText("No frames in recording.")
+                self.play.setEnabled(False)
+            return
+        except (ValueError, OSError) as error:
+            self.pause()
+            self.play.setEnabled(False)
+            self.stats.setText("Tracking stopped: " + str(error))
+            return
+        index = len(self.scene.frames)-1
+        self.slider.setMaximum(index)
+        self.slider.setValue(index)
+        if index == 0:
+            self.select(0)
+
+    def closeEvent(self, event):
+        self.pause()
+        self.source.close()
+        super().closeEvent(event)
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    viewer = Viewer(*sys.argv[1:])
+    viewer.show()
+    sys.exit(app.exec())
