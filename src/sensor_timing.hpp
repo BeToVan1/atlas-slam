@@ -43,6 +43,8 @@ inline double interpolateRate(double v0, double v1, double alpha) {
     return v0 + alpha * (v1 - v0);
 }
 
+inline constexpr double maxGyroGap = 0.021;  // Seconds at nominal 100 Hz.
+
 struct GyroBracket {
     std::size_t left, right;
     double alpha;
@@ -58,7 +60,7 @@ inline std::optional<GyroBracket> findBracket(const std::vector<SensorStamp>& gy
     const double t0 = gyro[right - 1].seconds;
     const double t1 = gyro[right].seconds;
     // Allow two nominal 100 Hz periods plus 1 ms of jitter.
-    if (t1 - t0 > 0.021) return std::nullopt;
+    if (t1 - t0 > maxGyroGap) return std::nullopt;
     return GyroBracket{right - 1, right, interpolationFraction(t0, t1, t)};
 }
 
