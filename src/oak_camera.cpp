@@ -22,11 +22,13 @@ DepthFrame convertOakFrame(dai::ImgFrame& image) {
         throw std::runtime_error("Invalid OAK depth image.");
     DepthFrame frame{static_cast<std::uint64_t>(image.getSequenceNum()),
                      pixels.cols, pixels.rows, lens, {}};
-    frame.meters.reserve(pixels.total());
+    // The image size is known. Fill the owned buffer directly, respecting row stride.
+    frame.meters.resize(pixels.total());
+    auto* dest = frame.meters.data();
     for (int y = 0; y < pixels.rows; ++y) {
         const auto* row = pixels.ptr<std::uint16_t>(y);
         for (int x = 0; x < pixels.cols; ++x)
-            frame.meters.push_back(row[x] / 1000.0);
+            *dest++ = row[x] / 1000.0;
     }
     return frame;
 }

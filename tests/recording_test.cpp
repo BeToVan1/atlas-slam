@@ -15,9 +15,33 @@ void rejects(Operation op) {
     throw std::runtime_error("Invalid operation was accepted");
 }
 
+class SequenceCamera final : public Camera {
+    std::size_t index = 0;
+public:
+    void start() override { index = 0; }
+    void stop() noexcept override {}
+    std::optional<DepthFrame> capture() override {
+        constexpr std::uint64_t ids[] = {15, 16, 19, 19, 2, 4};
+        if (index == 6) return std::nullopt;
+        return DepthFrame{ids[index++], 1, 1, {1,1,0,0}, {2.0}};
+    }
+};
+
 int main() try {
     namespace fs = std::filesystem;
     const std::string path = "test-roundtrip.atlas";
+    SequenceCamera seq;
+    RecordingStats stats;
+    seq.start();
+    require(recordFrames(seq, path, 10, &stats) == 6);
+    require(stats.missing == 3 && stats.nonIncreasing == 2);
+    require(stats.elapsedMs >= stats.captureMs + stats.validationMs + stats.writeMs);
+    fs::remove(path);
+    seq.start();
+    require(recordFrames(seq, path, 2, &stats) == 2);
+    require(stats.missing == 0 && stats.nonIncreasing == 0);
+    fs::remove(path);
+
     SimulatedCamera sim;
     sim.start();
     require(recordFrames(sim, path, 100) == 36);

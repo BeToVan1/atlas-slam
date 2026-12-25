@@ -1,5 +1,6 @@
 #include "recording.hpp"
 #include <cmath>
+#include <chrono>
 #include <filesystem>
 #include <stdexcept>
 
@@ -41,18 +42,27 @@ void validate(const DepthFrame& frame) {
 }
 }
 
-std::size_t recordFrames(Camera& source, const std::string& path, std::size_t limit) {
+std::size_t recordFrames(Camera& source, const std::string& path, std::size_t limit,
+                         RecordingStats* stats) {
     if (std::filesystem::exists(path))
         throw std::runtime_error("Recording already exists. Choose another filename.");
     std::ofstream out(path, std::ios::binary);
     if (!out) throw std::runtime_error("Cannot create recording: " + path);
     out.exceptions(std::ios::badbit | std::ios::failbit);
     out.write(header, sizeof(header));
+    using Clock = std::chrono::steady_clock;
+    using Milliseconds = std::chrono::duration<double, std::milli>;
+    if (stats) *stats = {};
+    std::uint64_t previous = 0;
+    const auto start = Clock::now();
     std::size_t count = 0;
     while (count < limit) {
+        const auto beforeCapture = Clock::now();
         auto frame = source.capture();
         if (!frame) break;
+        const auto captured = Clock::now();
         validate(*frame);
+        const auto validated = Clock::now();
         out.put('F');
         writeValue(out, frame->sequence);
         writeValue(out, frame->width);
@@ -61,10 +71,22 @@ std::size_t recordFrames(Camera& source, const std::string& path, std::size_t li
         for (double value : {k.fx, k.fy, k.cx, k.cy}) writeValue(out, value);
         out.write(reinterpret_cast<const char*>(frame->meters.data()),
                   frame->meters.size() * sizeof(double));
+        if (stats) {
+            stats->writeMs += Milliseconds(Clock::now() - validated).count();
+            stats->captureMs += Milliseconds(captured - beforeCapture).count();
+            stats->validationMs += Milliseconds(validated - captured).count();
+            // The first sequence number may follow any number of warm-up frames.
+            if (count && frame->sequence > previous)
+                stats->missing += frame->sequence - previous - 1;
+            else if (count)
+                ++stats->nonIncreasing;
+            previous = frame->sequence;
+        }
         ++count;
     }
     out.put('E'); // A clean end is distinguishable from a disconnected camera or disk error.
     out.close();
+    if (stats) stats->elapsedMs = Milliseconds(Clock::now() - start).count();
     return count;
 }
 

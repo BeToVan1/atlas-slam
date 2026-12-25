@@ -265,8 +265,17 @@ int main(int argc, char** argv) try {
         }
         source->start();
         const auto limit = mode == "--oak-record" ? 30 : std::numeric_limits<std::size_t>::max();
-        const auto count = recordFrames(*source, argv[2], limit);
+        RecordingStats stats;
+        const auto count = recordFrames(*source, argv[2], limit, &stats);
         source->stop();
+        if (mode == "--oak-record" && count && stats.elapsedMs > 0) {
+            std::cerr << std::fixed << std::setprecision(2)
+                      << "Recording FPS=" << 1000.0 * count / stats.elapsedMs
+                      << " missing=" << stats.missing << " non_increasing=" << stats.nonIncreasing
+                      << "\nMean ms/frame: capture (wait + conversion)=" << stats.captureMs / count
+                      << " validation=" << stats.validationMs / count
+                      << " write=" << stats.writeMs / count << '\n';
+        }
         std::cout << "Recorded " << count << " frames to " << argv[2] << '\n';
         return 0;
     }
