@@ -50,6 +50,10 @@ if(ATLAS_WITH_DEPTHAI)
     target_link_libraries(atlas_camera PRIVATE depthai::core)
     target_compile_definitions(atlas PRIVATE ATLAS_WITH_DEPTHAI)
     find_package(OpenCV CONFIG REQUIRED COMPONENTS core imgproc highgui imgcodecs)
+    add_executable(atlas_imu src/imu.cpp)
+    target_compile_features(atlas_imu PRIVATE cxx_std_17)
+    target_link_libraries(atlas_imu PRIVATE depthai::core)
+    add_dependencies(atlas_imu atlas)  # Share the OAK runtime DLLs.
     add_executable(atlas_depth src/depth_preview.cpp)
     target_link_libraries(atlas_depth PRIVATE atlas_camera ${OpenCV_LIBS})
     add_dependencies(atlas_depth atlas)  # Use the same runtime DLLs as atlas.
