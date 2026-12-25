@@ -1,6 +1,7 @@
 #include "geometry3d.hpp"
 #include "geometry.hpp"
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 using Eigen::Vector3d;
@@ -23,6 +24,22 @@ int main() try {
     check(pose.inverse() * (pose * local), local);
     const auto old = toWorld({1.3,-.4,2.5}, {-1,37,2,3});
     check(cameraPose({-1,2,3},37,0,0) * local, {old.x,old.y,old.z});
+
+    // Replace yaw without changing the translation, pitch, roll or original step.
+    const double rad = std::acos(-1.0) / 180.0;
+    const auto predicted = cameraPose({.1, -.02, .03}, 3, -2, 1);
+    for (double yaw : {5., -5., 0.}) {
+        const auto guess = atlas::gyroInitialGuess(predicted, yaw * rad);
+        const auto expected = cameraPose({.1, -.02, .03}, yaw, -2, 1);
+        if (!guess.matrix().isApprox(expected.matrix(), 1e-10))
+            throw std::runtime_error("Incorrect gyro initial guess");
+    }
+    const auto wrapped = atlas::gyroInitialGuess(cameraPose(zero, 179, 0, 0), -179 * rad);
+    check(wrapped * local, cameraPose(zero, -179, 0, 0) * local);
+    check(atlas::gyroInitialGuess(predicted, std::nullopt) * local, predicted * local);
+    check(atlas::gyroInitialGuess(predicted, std::numeric_limits<double>::quiet_NaN()) * local,
+          predicted * local);
+    check(atlas::gyroInitialGuess(mixed, 0.) * local, mixed * local);
 
     atlas::Cloud table;
     table.points_.emplace_back(2,3,4);

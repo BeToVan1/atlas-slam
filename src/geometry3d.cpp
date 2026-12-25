@@ -1,5 +1,6 @@
 #include "geometry3d.hpp"
 #include "geometry.hpp"
+#include <cmath>
 #include <stdexcept>
 
 namespace atlas {
@@ -15,6 +16,21 @@ Pose3D cameraPose(Eigen::Vector3d position, double yaw, double pitch, double rol
                      AngleAxisd(roll * rad, Vector3d::UnitZ())).toRotationMatrix();
     pose.translation() = position;
     return pose;
+}
+
+Pose3D gyroInitialGuess(const Pose3D& predictedStep, std::optional<double> gyroYawRadians) {
+    if (!gyroYawRadians || !std::isfinite(*gyroYawRadians)) return predictedStep;
+
+    // The third column is the predicted forward axis. Its heading is undefined at vertical.
+    const Eigen::Vector3d forward = predictedStep.linear().col(2);
+    if (std::hypot(forward.x(), forward.z()) < 1e-8) return predictedStep;
+    const double predictedYaw = std::atan2(forward.x(), forward.z());
+    const double correction = *gyroYawRadians - predictedYaw;
+
+    // Yaw is the leftmost rotation in cameraPose. Change only that factor.
+    Pose3D guess = predictedStep;
+    guess.linear() = Eigen::AngleAxisd(correction, Eigen::Vector3d::UnitY()) * predictedStep.linear();
+    return guess;
 }
 
 Cloud localCloud(const DepthFrame& frame) {
