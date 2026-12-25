@@ -1,5 +1,7 @@
 #include "oak_camera.hpp"
 #include <depthai/depthai.hpp>
+#include "depth_warmup.hpp"
+#include <iostream>
 #include <chrono>
 #include <cmath>
 #include <stdexcept>
@@ -47,6 +49,16 @@ public:
         next->start();
         pipeline = std::move(next);
         depth = std::move(output);
+        try {
+            const auto warmup = warmUpDepth(*this);
+            std::cerr << "OAK warm-up consumed " << warmup.consumed << " frames. "
+                      << (warmup.ready ? "Depth coverage ready."
+                                       : "Low coverage. Continuing without stable coverage.")
+                      << '\n';
+        } catch (...) {
+            stop();
+            throw;
+        }
     }
 
     std::optional<DepthFrame> capture() override {

@@ -32,6 +32,10 @@ if(BUILD_TESTING)
     target_link_libraries(recording_test PRIVATE atlas_camera)
     add_test(NAME recording_roundtrip COMMAND recording_test)
 
+    add_executable(depth_warmup_test tests/depth_warmup_test.cpp)
+    target_link_libraries(depth_warmup_test PRIVATE atlas_camera)
+    add_test(NAME depth_warmup COMMAND depth_warmup_test)
+
     add_executable(camera_test tests/camera_test.cpp)
     target_link_libraries(camera_test PRIVATE atlas_camera)
     add_test(NAME camera_contract COMMAND camera_test)
