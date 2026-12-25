@@ -135,6 +135,8 @@ int main() try {
     if (std::abs(columns[2] - .98 * turnRad) > 1e-5 || columns[6] != 1 ||
         std::abs(columns[7] - turnRad) > .01) return 21;
 
+    // The simulated turn exceeds the yaw threshold for the accepted trackers.
+    if (line.size() < 4 || line.substr(line.size() - 4) != ",0,0") return 35;
     // On the first step from the origin, the signed step equals the new position.
     for (int i = 0; i < 3; ++i) {
         const int pos = 12 + 6 * i;

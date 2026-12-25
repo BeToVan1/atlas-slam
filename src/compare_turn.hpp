@@ -1,6 +1,7 @@
 #pragma once
 #include "frame_turn.hpp"
 #include "tracker3d.hpp"
+#include "stillness.hpp"
 #include <array>
 #include <optional>
 #include <ostream>
@@ -43,7 +44,8 @@ inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<S
     for (const auto* tracker : {"plain", "guided", "fixed"})
         for (const auto* field : {"x", "y", "z", "dx", "dy", "dz"})
             out << ',' << tracker << '_' << field << "_m";
-    out << '\n';
+    out << ",plain_likely_still,guided_likely_still,fixed_likely_still\n";
+    std::array<StillnessWindow, 3> windows;
     std::array<std::optional<Eigen::Vector3d>, 3> previous{};
     auto writeEstimate = [&](const Estimate& e) {
         const auto forward = e.pose.linear().col(2);
@@ -65,6 +67,13 @@ inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<S
         for (const auto& estimate : estimates) writeEstimate(estimate);
         for (std::size_t k = 0; k < estimates.size(); ++k)
             writeMotion(out, estimates[k], previous[k]);
+        const double dt = i ? scan.seconds - scans[i - 1].seconds : 0;
+        for (std::size_t k = 0; k < estimates.size(); ++k) {
+            const auto& estimate = estimates[k];
+            const auto still = windows[k].update(estimate.pose.translation(), estimate.accepted(), dt, yaw);
+            out << ',';
+            if (still.has_value()) out << *still;
+        }
         out << '\n';
     }
 }
