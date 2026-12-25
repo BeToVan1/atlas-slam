@@ -5,6 +5,23 @@
 namespace atlas {
 using Rates = std::array<double, 3>;
 
+// Both replay and the paired tracker experiment require a stationary start.
+inline double stationaryBiasY(const std::vector<SensorStamp>& gyro, const std::vector<Rates>& rates) {
+    if (gyro.empty() || gyro.size() != rates.size()) throw std::invalid_argument("Invalid gyro input.");
+    const double cutoff = gyro.front().seconds + 5;
+    double bias = 0;
+    std::size_t count = 0;
+    while (count < gyro.size() && gyro[count].seconds < cutoff) {
+        if (count && gyro[count].seconds - gyro[count - 1].seconds > atlas::maxGyroGap)
+            throw std::runtime_error("Gap during gyro calibration.");
+        bias += rates[count][1];
+        ++count;
+    }
+    if (count == gyro.size() || cutoff - gyro[count - 1].seconds > atlas::maxGyroGap)
+        throw std::runtime_error("Need five seconds of stationary calibration.");
+    return bias / count;
+}
+
 // Input streams are validated once by the caller. Reuse right across consecutive intervals.
 inline std::optional<double> levelTurnRadians(const std::vector<SensorStamp>& gyro,
                                                const std::vector<Rates>& rates,

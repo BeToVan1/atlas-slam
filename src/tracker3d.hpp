@@ -24,7 +24,8 @@ class Tracker3D {
 public:
     // Zero keeps the original full-resolution ICP path.
     explicit Tracker3D(double icpVoxelMeters = 0);
-    Estimate update(const DepthFrame& frame);
+    // Optional right-positive turn since the preceding update, in radians.
+    Estimate update(const DepthFrame& frame, std::optional<double> gyroYawRadians = std::nullopt);
     // Borrow the last accepted local scan until the next update.
     const Cloud& lastScan() const { return fullScan; }
     std::size_t trackingPoints() const { return reference().points_.size(); }

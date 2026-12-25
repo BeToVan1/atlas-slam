@@ -30,7 +30,7 @@ Estimate Tracker3D::reject() {
     return {pose, 0, 0, misses == 1 ? TrackingState::Uncertain : TrackingState::Lost};
 }
 
-Estimate Tracker3D::update(const DepthFrame& frame) {
+Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYawRadians) {
     if (misses >= maxMisses) return {pose, 0, 0, TrackingState::RestartRequired};
     const bool recovering = misses > 0;
     Cloud full = localCloud(frame);
@@ -62,7 +62,9 @@ Estimate Tracker3D::update(const DepthFrame& frame) {
     // correspondence search, then refine using only closer neighbors.
     const reg::TransformationEstimationPointToPlane plane(
         std::make_shared<reg::HuberLoss>(.025));
-    const auto coarse = reg::RegistrationICP(current, previous, .35, motion.matrix(), plane);
+    // After a rejection, a single interval no longer covers the distance to the reference.
+    const Pose3D initial = recovering ? motion : gyroInitialGuess(motion, gyroYawRadians);
+    const auto coarse = reg::RegistrationICP(current, previous, .35, initial.matrix(), plane);
     if (!coarse.transformation_.allFinite()) return reject();
     auto fine = reg::RegistrationICP(current, previous, .10, coarse.transformation_, plane);
     if (!fine.transformation_.allFinite() || fine.correspondence_set_.empty() || fine.fitness_ < (recovering ? .60 : .45) ||

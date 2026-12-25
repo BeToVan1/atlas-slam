@@ -131,6 +131,14 @@ if(ATLAS_WITH_OPEN3D)
 
     atlas_geometry_tool(atlas_track src/track.cpp)
     if(ATLAS_WITH_DEPTHAI)
+        target_compile_definitions(atlas_sync PRIVATE ATLAS_WITH_OPEN3D)
+        target_link_libraries(atlas_sync PRIVATE atlas_geometry)
+        if(WIN32)
+            add_custom_command(TARGET atlas_sync POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_RUNTIME_DLLS:atlas_sync> $<TARGET_FILE_DIR:atlas_sync>
+                COMMAND_EXPAND_LISTS)
+        endif()
         target_compile_definitions(atlas_track PRIVATE ATLAS_WITH_DEPTHAI)
         add_dependencies(atlas_track atlas)  # Copy DepthAI runtime DLLs alongside the tracker.
     endif()

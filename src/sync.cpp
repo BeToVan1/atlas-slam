@@ -1,5 +1,8 @@
 #include "oak_camera.hpp"
 #include "sensor_timing.hpp"
+#ifdef ATLAS_WITH_OPEN3D
+#include "compare_turn.hpp"
+#endif
 #include <depthai/depthai.hpp>
 #include <chrono>
 #include <filesystem>
@@ -12,8 +15,15 @@
 using namespace std::chrono;
 
 int main(int argc, char** argv) try {
-    const bool turn = argc == 2 && std::string(argv[1]) == "--turn";
-    if (argc != 1 && !turn) throw std::invalid_argument("Usage: atlas_sync [--turn]");
+    const bool compare = argc == 2 && std::string(argv[1]) == "--compare";
+#ifndef ATLAS_WITH_OPEN3D
+    if (compare) throw std::invalid_argument("Use the combined DepthAI and Open3D build for --compare.");
+#else
+    std::vector<atlas::TimedScan> scans;
+    std::vector<atlas::Rates> rates;
+#endif
+    const bool turn = compare || (argc == 2 && std::string(argv[1]) == "--turn");
+    if (argc != 1 && !turn) throw std::invalid_argument("Usage: atlas_sync [--turn | --compare]");
     if (dai::Device::getAllAvailableDevices().empty())
         throw std::runtime_error("No available OAK. Close other camera programs and check USB.");
 
@@ -59,6 +69,11 @@ int main(int argc, char** argv) try {
         for (const auto& frame : depthQueue->tryGetAll<dai::ImgFrame>()) {
             const double t = duration<double>(frame->getTimestampDevice().time_since_epoch()).count();
             depth.push_back({frame->getSequenceNum(), t});
+#ifdef ATLAS_WITH_OPEN3D
+            // Keep roughly 10 Hz in RAM from just before the turn. No images written to disk.
+            if (compare && elapsed >= 4 && depth.size() % 3 == 0 && scans.size() < 200)
+                scans.push_back({t, convertOakFrame(*frame)});
+#endif
             log << "depth," << frame->getSequenceNum() << ',' << t << ",,,\n";
         }
         for (const auto& batch : imuQueue->tryGetAll<dai::IMUData>()) {
@@ -66,6 +81,9 @@ int main(int argc, char** argv) try {
                 const auto& g = packet.gyroscope;
                 const double t = duration<double>(g.getTimestampDevice().time_since_epoch()).count();
                 gyro.push_back({g.sequence, t});
+#ifdef ATLAS_WITH_OPEN3D
+                if (compare) rates.push_back({g.x, g.y, g.z});
+#endif
                 elapsed = t - gyro.front().seconds;
                 if (turn && elapsed >= nextCue && elapsed < 20) {
                     const char* cue = elapsed < 5 ? "HOLD STILL" :
@@ -96,6 +114,20 @@ int main(int argc, char** argv) try {
     if (report.overlap < 8 || percent < 95)
         throw std::runtime_error("Insufficient overlapping timestamps. Inspect the CSV.");
     std::cout << "Timestamp overlap check passed.\n";
+#ifdef ATLAS_WITH_OPEN3D
+    if (compare) {
+        pipeline.stop();
+        std::cout << "Capture complete. Comparing ICP on " << scans.size() << " scans..." << std::endl;
+        const auto result = "recordings/compare_" + std::to_string(id) + ".csv";
+        std::ofstream output;
+        output.exceptions(std::ios::failbit | std::ios::badbit);
+        output.open(result);
+        output << std::setprecision(12);
+        atlas::compareTurn(scans, gyro, rates, output);
+        output.close();
+        std::cout << "Comparison saved to " << result << std::endl;
+    }
+#endif
 } catch (const std::exception& e) {
     std::cerr << "Timing check failed: " << e.what() << '\n';
     return 1;

@@ -46,19 +46,7 @@ int main(int argc, char** argv) try {
     atlas::measureStream(gyro);
 
     if (turns) {
-        // This replay mode requires the first five seconds to be stationary.
-        const double cutoff = gyro.front().seconds + 5;
-        double bias = 0;
-        std::size_t count = 0;
-        while (count < gyro.size() && gyro[count].seconds < cutoff) {
-            if (count && gyro[count].seconds - gyro[count - 1].seconds > atlas::maxGyroGap)
-                throw std::runtime_error("Gap during gyro calibration.");
-            bias += rates[count][1];
-            ++count;
-        }
-        if (count == gyro.size() || cutoff - gyro[count - 1].seconds > atlas::maxGyroGap)
-            throw std::runtime_error("Need five seconds of stationary calibration.");
-        bias /= count;
+        const double bias = atlas::stationaryBiasY(gyro, rates);
         std::cerr << "Assuming first 5 s stationary. Y bias: " << bias << " rad/s\n";
         std::cout << "from_frame,to_frame,dt_s,raw_yaw_rad,corrected_yaw_rad\n" << std::setprecision(15);
         std::size_t right = 0, valid = 0;

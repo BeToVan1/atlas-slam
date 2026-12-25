@@ -1,4 +1,5 @@
-#include "tracker3d.hpp"
+#include "compare_turn.hpp"
+#include <sstream>
 #include "simulated_camera.hpp"
 #include <algorithm>
 #include <cmath>
@@ -76,6 +77,45 @@ int main() try {
     }
     mixed.report("Six-axis walk", .04, .8);
 
+    // Same depth data for both trackers. The simulated gyro underestimates by 2%.
+    for (double turn : {1., 5., 10., 15., 20., -15.}) {
+        atlas::Tracker3D baseline, guided;
+        const auto first = render(start, 0);
+        const auto truth = cameraPose({0,0,0}, turn, 0, 0);
+        const auto second = render(start * truth, 1);
+        if (!baseline.update(first).accepted() || !guided.update(first).accepted()) return 17;
+        const auto plain = baseline.update(second);
+        const auto aided = guided.update(second, .98 * turn * std::acos(-1.) / 180.);
+        Errors before, after;
+        before.add(plain.pose, truth);
+        after.add(aided.pose, truth);
+        std::cout << "Turn " << turn << " deg. Baseline vs gyro: accepted " << plain.accepted()
+                  << "/" << aided.accepted() << ", angular error " << before.angle << "/"
+                  << after.angle << " deg, translation " << before.peak << "/" << after.peak << " m\n";
+        if (!aided.accepted() || after.angle > 1 || after.peak > .05) return 18;
+    }
+
+    // Run calibration, integration and both ICP paths on a synchronized synthetic pair.
+    std::vector<atlas::SensorStamp> gyro;
+    std::vector<atlas::Rates> rates;
+    const double turnRad = 20 * std::acos(-1.) / 180.;
+    for (int i = 0; i <= 511; ++i) {
+        gyro.push_back({i, i / 100.});
+        rates.push_back({0, .03 - (i >= 501 ? .98 * turnRad / .1 : 0.), 0});
+    }
+    std::ostringstream csv;
+    atlas::compareTurn({{5.01, render(start, 0)},
+                        {5.11, render(start * cameraPose({0,0,0}, 20,0,0), 1)}}, gyro, rates, csv);
+    std::istringstream rows(csv.str());
+    std::string line;
+    for (int i = 0; i < 3; ++i) if (!std::getline(rows, line)) return 19;
+    std::replace(line.begin(), line.end(), ',', ' ');
+    std::istringstream last(line);
+    double columns[9];
+    for (auto& column : columns) if (!(last >> column)) return 20;
+    if (std::abs(columns[2] - .98 * turnRad) > 1e-5 || columns[6] != 1 ||
+        std::abs(columns[7] - turnRad) > .01) return 21;
+
     DepthFrame blank{0,64,48,{40,40,32,24},std::vector<double>(3072, 0)};
     // Densify a room image so the reduced scan falls below 40% of the pixels.
     const auto room = render(start, 0);
@@ -114,7 +154,7 @@ int main() try {
     std::fill(wall.meters.begin(), wall.meters.end(), 12.);
     if (recovery.update(wall).state != State::Lost) return 7;
     const auto relative = cameraPose({.06,.01,0}, 2,1,-1);
-    const auto back = recovery.update(render(start * relative, 6));
+    const auto back = recovery.update(render(start * relative, 6), std::acos(-1.));
     if (back.state != State::Recovered || (back.pose.translation()-relative.translation()).norm() > .02)
         return 8;
     if (recovery.update(render(start * relative, 7)).state != State::Tracking) return 9;
