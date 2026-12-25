@@ -110,7 +110,7 @@ int main() try {
         if (!aided.accepted() || after.angle > 1 || after.peak > .05) return 18;
     }
 
-    // Run calibration, integration and all three ICP paths on a synchronized synthetic pair.
+    // Run calibration, integration and all four ICP paths on a synchronized synthetic pair.
     std::vector<atlas::SensorStamp> gyro;
     std::vector<atlas::Rates> rates;
     const double turnRad = 20 * std::acos(-1.) / 180.;
@@ -126,17 +126,19 @@ int main() try {
     for (int i = 0; i < 3; ++i) if (!std::getline(rows, line)) return 19;
     std::istringstream last(line);
     // A rejected tracker leaves empty columns, so parse without collapsing delimiters.
-    double columns[30];
-    for (auto& column : columns) {
+    double columns[45];
+    for (int index = 0; index < 45; ++index) {
         std::string field;
         if (!std::getline(last, field, ',')) return 20;
-        column = field.empty() ? 0. : std::stod(field);
+        if (field.empty() && (index == 31 || index == 32 || index == 42)) return 35;
+        columns[index] = field.empty() ? 0. : std::stod(field);
     }
     if (std::abs(columns[2] - .98 * turnRad) > 1e-5 || columns[6] != 1 ||
         std::abs(columns[7] - turnRad) > .01) return 21;
 
     // The simulated turn exceeds the yaw threshold for the accepted trackers.
-    if (line.size() < 4 || line.substr(line.size() - 4) != ",0,0") return 35;
+    if (columns[31] || columns[32] || columns[42] || columns[33] != 1 ||
+        std::abs(columns[34] - .98 * turnRad) > 1e-5 || columns[44] != 1) return 35;
     // On the first step from the origin, the signed step equals the new position.
     for (int i = 0; i < 3; ++i) {
         const int pos = 12 + 6 * i;
@@ -190,6 +192,45 @@ int main() try {
     if (fallback.update(blank).accepted()) return 29;
     const auto recovered = fallback.update(render(start, 3), std::acos(-1.));
     if (recovered.state != State::Recovered || !recovered.pose.linear().isIdentity(.01)) return 30;
+
+    // Measure a paper-length move followed by a hold, with identical input for both trackers.
+    const auto level = cameraPose({-.7,1.4,-1.5}, 0, 0, 0);
+    atlas::Tracker3D successive(.04, atlas::YawMode::Fixed);
+    atlas::Tracker3D keyed(.04, atlas::YawMode::Fixed, atlas::ReferenceMode::Keyframe);
+    for (int i = 0; i <= 76; ++i) {
+        const double z = .005 * std::min(i, 56);
+        const auto scan = render(level * cameraPose({0,0,z}, 0,0,0), i);
+        const auto a = successive.update(scan, 0.);
+        const auto b = keyed.update(scan, 0.);
+        if (!a.accepted() || !b.accepted() || std::abs(b.pose.translation().z() - z) > .02)
+            return 36;
+        if (i < 35 && keyed.referenceSequence() != 0) return 37;
+        if (i == 56 || i == 76) {
+            std::cout << "28 cm move, frame " << i << ": previous " << a.pose.translation().z()
+                      << " m, keyed " << b.pose.translation().z() << " m, ref "
+                      << keyed.referenceSequence().value() << '\n';
+            if (keyed.referenceSequence().value() < 35 || keyed.referenceSequence().value() > 45)
+                return 38;
+        }
+    }
+    if (keyed.update(blank).accepted()) return 39;
+    const auto resumed = keyed.update(render(level * cameraPose({0,0,.29}, 0,0,0), 78), 3.);
+    if (resumed.state != State::Recovered || keyed.referenceSequence() != 78 ||
+        std::abs(resumed.pose.translation().z() - .29) > .02) return 40;
+
+    // Full resolution also needs separate storage for the latest scan and retained reference.
+    atlas::Tracker3D rotating(0, atlas::YawMode::Fixed, atlas::ReferenceMode::Keyframe);
+    for (int i = 0; i <= 7; ++i) {
+        const auto scan = render(level * cameraPose({0,0,0}, 4*i,0,0), i);
+        const auto fit = rotating.update(scan, std::acos(-1.) / 45);
+        const auto forward = fit.pose.linear().col(2);
+        if (!fit.accepted() || std::abs(std::atan2(forward.x(), forward.z()) -
+            i * std::acos(-1.) / 45) > 1e-5 || rotating.referenceSequence() != (i < 4 ? 0 : 4))
+            return 41;
+        if (rotating.lastScan().points_ != atlas::localCloud(scan).points_) return 42;
+    }
+    if (!rotating.update(render(level * cameraPose({0,0,0}, 28,0,0), 8)).accepted() ||
+        rotating.referenceSequence() != 8) return 43;
 
     // Densify a room image so the reduced scan falls below 40% of the pixels.
     const auto room = render(start, 0);

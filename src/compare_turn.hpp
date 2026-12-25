@@ -31,12 +31,13 @@ inline void writeMotion(std::ostream& out, const Estimate& estimate,
     previous = position;
 }
 
-// Capture first, then run all three trackers on exactly the same frames without dropping data.
+// Capture first, then run all four trackers on exactly the same frames without dropping data.
 inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<SensorStamp>& gyro,
                         const std::vector<Rates>& rates, std::ostream& out) {
     if (scans.size() < 2) throw std::runtime_error("Too few scans to compare.");
     const double bias = stationaryBiasY(gyro, rates);
     Tracker3D baseline(.04), guided(.04), fixed(.04, YawMode::Fixed);
+    Tracker3D keyframe(.04, YawMode::Fixed, ReferenceMode::Keyframe);
     std::size_t right = 0;
     out << "frame,seconds,gyro_step_rad,plain_ok,plain_yaw_rad,plain_distance_m,"
            "guided_ok,guided_yaw_rad,guided_distance_m,"
@@ -44,7 +45,11 @@ inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<S
     for (const auto* tracker : {"plain", "guided", "fixed"})
         for (const auto* field : {"x", "y", "z", "dx", "dy", "dz"})
             out << ',' << tracker << '_' << field << "_m";
-    out << ",plain_likely_still,guided_likely_still,fixed_likely_still\n";
+    out << ",plain_likely_still,guided_likely_still,fixed_likely_still,"
+           "keyframe_ok,keyframe_yaw_rad,keyframe_distance_m,keyframe_x_m,keyframe_y_m,keyframe_z_m,"
+           "keyframe_dx_m,keyframe_dy_m,keyframe_dz_m,keyframe_likely_still,keyframe_overlap,keyframe_next_ref\n";
+    StillnessWindow keyWindow;
+    std::optional<Eigen::Vector3d> keyPrevious;
     std::array<StillnessWindow, 3> windows;
     std::array<std::optional<Eigen::Vector3d>, 3> previous{};
     auto writeEstimate = [&](const Estimate& e) {
@@ -74,6 +79,15 @@ inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<S
             out << ',';
             if (still.has_value()) out << *still;
         }
+        // Append the new tracker so the original three column groups retain their order.
+        const auto keyed = keyframe.update(scan.frame, yaw);
+        writeEstimate(keyed);
+        writeMotion(out, keyed, keyPrevious);
+        const auto still = keyWindow.update(keyed.pose.translation(), keyed.accepted(), dt, yaw);
+        out << ',';
+        if (still.has_value()) out << *still;
+        out << ',' << keyed.overlap << ',';
+        if (auto id = keyframe.referenceSequence()) out << *id;
         out << '\n';
     }
 }

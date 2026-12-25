@@ -15,7 +15,8 @@ namespace reg = open3d::pipelines::registration;
 // Local ICP cannot tell similar rooms apart after a prolonged interruption.
 constexpr int maxMisses = 5;
 
-Tracker3D::Tracker3D(double icpVoxelMeters, YawMode mode) : voxelMeters(icpVoxelMeters), yawMode(mode) {
+Tracker3D::Tracker3D(double icpVoxelMeters, YawMode mode, ReferenceMode referenceMode)
+    : voxelMeters(icpVoxelMeters), yawMode(mode), referenceMode(referenceMode) {
     if (!std::isfinite(voxelMeters) || voxelMeters < 0)
         throw std::invalid_argument("Invalid ICP voxel width");
 }
@@ -43,10 +44,17 @@ Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYa
     if (current.points_.size() < 100) return reject();
 
     const Cloud& previous = reference();
-    // Only replace the map input and the ICP reference together on acceptance.
-    auto keepScan = [&] {
+    const bool keyframes = referenceMode == ReferenceMode::Keyframe;
+    auto keepScan = [&](bool promote) {
+        // Mapping always needs the latest scan. ICP may keep using an older scan.
         fullScan = std::move(full);
-        reducedScan = std::move(reduced);
+        if (!promote) return;
+        referenceScan = std::move(reduced);
+        if (keyframes && !referenceScan) referenceScan = std::make_shared<Cloud>(fullScan);
+        referencePose = pose;
+        referenceId = frame.sequence;
+        relative.setIdentity();
+        yawSinceReference = 0;
     };
     current.EstimateNormals(open3d::geometry::KDTreeSearchParamKNN(12));
     if (previous.IsEmpty()) {
@@ -55,7 +63,7 @@ Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYa
         for (const auto& n : current.normals_) support += n * n.transpose();
         Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> axes(support / current.normals_.size());
         if (axes.info() != Eigen::Success || axes.eigenvalues()[0] < .01) return reject();
-        keepScan();
+        keepScan(true);
         return {pose, 1, 0};
     }
 
@@ -64,7 +72,11 @@ Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYa
     const reg::TransformationEstimationPointToPlane plane(
         std::make_shared<reg::HuberLoss>(.025));
     // After a rejection, a single interval no longer covers the distance to the reference.
-    const Pose3D initial = recovering ? motion : gyroInitialGuess(motion, gyroYawRadians);
+    const Pose3D predicted = keyframes ? relative * motion : motion;
+    // A partial sum cannot describe the turn from the retained reference.
+    if (gyroYawRadians && yawSinceReference) *gyroYawRadians += *yawSinceReference;
+    else gyroYawRadians.reset();
+    const Pose3D initial = recovering ? predicted : gyroInitialGuess(predicted, gyroYawRadians);
     const bool fixed = yawMode == YawMode::Fixed && !recovering &&
                        gyroYawRadians && std::isfinite(*gyroYawRadians);
     auto align = [&](double distance, const Eigen::Matrix4d& seed) {
@@ -79,7 +91,7 @@ Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYa
         !std::isfinite(fine.inlier_rmse_) || fine.inlier_rmse_ > .075)
         return reject();
 
-    // ICP maps current points into the previous camera's coordinate system.
+    // ICP maps current points into the reference camera's coordinate system.
     // Point-to-plane distances barely change for motion parallel to every
     // matched surface. Measure support along each translation direction.
     Eigen::Matrix3d support = Eigen::Matrix3d::Zero();
@@ -96,16 +108,19 @@ Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYa
         if (!haveMotion || assistedSteps >= 2)
             return reject();
         const Eigen::Vector3d weak = axes.eigenvectors().col(0);
-        step.translation() += weak * weak.dot(motion.translation() - step.translation());
+        step.translation() += weak * weak.dot(predicted.translation() - step.translation());
         fine = reg::EvaluateRegistration(current, previous, .10, step.matrix());
         if (fine.fitness_ < .45 || !std::isfinite(fine.inlier_rmse_) || fine.inlier_rmse_ > .075)
             return reject();
     }
+    // ICP gives current-to-reference. Only the change since the last accepted
+    // frame should be used as velocity or for the recovery distance check.
+    const Pose3D increment = keyframes ? relative.inverse() * step : step;
     // A match across a gap must be local, independently constrained and
     // supported in both directions, even when a small occluder fits a wall.
     if (recovering) {
-        if (step.translation().norm() > .65 ||
-            Eigen::AngleAxisd(step.linear()).angle() > 32 * std::acos(-1.) / 180.)
+        if (increment.translation().norm() > .65 ||
+            Eigen::AngleAxisd(increment.linear()).angle() > 32 * std::acos(-1.) / 180.)
             return reject();
         const auto reverse = reg::EvaluateRegistration(previous, current, .10, step.inverse().matrix());
         if (reverse.fitness_ < .60) return reject();
@@ -114,9 +129,16 @@ Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYa
     assistedSteps = assisted ? assistedSteps + 1 : 0;
     // The recovery step spans several frames. Never reuse it as one frame of velocity.
     haveMotion = !recovering;
-    motion = recovering ? Pose3D::Identity() : step;
-    pose = pose * step;
-    keepScan();
+    motion = recovering ? Pose3D::Identity() : increment;
+    pose = referencePose * step;
+    relative = step;
+    // A gap invalidates the accumulated gyro angle. Anchor again after recovery.
+    const bool missingYaw = !gyroYawRadians || !std::isfinite(*gyroYawRadians);
+    const bool promote = !keyframes || recovering || (yawMode == YawMode::Fixed && missingYaw) ||
+                         step.translation().norm() >= .20 || fine.fitness_ < .65 ||
+                         Eigen::AngleAxisd(step.linear()).angle() >= std::acos(-1.) / 12;
+    yawSinceReference = missingYaw ? std::nullopt : gyroYawRadians;
+    keepScan(promote);
     const auto state = recovering ? TrackingState::Recovered :
                        assisted ? TrackingState::Assisted : TrackingState::Tracking;
     return {pose, fine.fitness_, fine.inlier_rmse_, state};
