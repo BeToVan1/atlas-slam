@@ -65,19 +65,26 @@ public:
         auto& config = *stereo->initialConfig;
         configureSubpixel(config, options.subpixel);
         configureDecimation(config, options.decimation);
-        std::cerr << "OAK decimation factor: " << options.decimation << '\n';
-        std::cerr << "OAK subpixel configuration: ";
+        // Recording status belongs on stdout. Keep preview output separate.
+        auto& log = options.stats ? std::cout : std::cerr;
+        log << "OAK decimation factor: " << options.decimation << '\n';
+        log << "OAK subpixel configuration: ";
         if (config.getSubpixel())
-            std::cerr << config.getSubpixelFractionalBits() << " fractional bits\n";
+            log << config.getSubpixelFractionalBits() << " fractional bits\n";
         else
-            std::cerr << "off\n";
+            log << "off\n";
         auto output = stereo->depth.createOutputQueue(1, false);
         next->start();
         pipeline = std::move(next);
         depth = std::move(output);
         try {
+            if (options.stats) {
+                if (auto device = pipeline->getDefaultDevice())
+                    log << "OAK USB speed: " << device->getUsbSpeed() << '\n';
+            }
             const auto warmup = warmUpDepth(*this);
-            std::cerr << "OAK warm-up consumed " << warmup.consumed << " frames. "
+            if (options.stats) *options.stats = {}; // Exclude warm-up, like recordFrames.
+            log << "OAK warm-up consumed " << warmup.consumed << " frames. "
                       << (warmup.ready ? "Depth coverage ready."
                                        : "Low coverage. Continuing without stable coverage.")
                       << '\n';
@@ -89,10 +96,19 @@ public:
 
     std::optional<DepthFrame> capture() override {
         if (!depth) throw std::logic_error("OAK camera is not running.");
+        using Clock = std::chrono::steady_clock;
+        using Milliseconds = std::chrono::duration<double, std::milli>;
+        const auto start = Clock::now();
         bool timeout = false;
         auto image = depth->get<dai::ImgFrame>(std::chrono::seconds(5), timeout);
         if (timeout || !image) throw std::runtime_error("No OAK depth frame received.");
-        return convertOakFrame(*image);
+        const auto received = Clock::now();
+        auto frame = convertOakFrame(*image);
+        if (options.stats) {
+            options.stats->waitMs += Milliseconds(received - start).count();
+            options.stats->conversionMs += Milliseconds(Clock::now() - received).count();
+        }
+        return frame;
     }
 
     void stop() noexcept override {

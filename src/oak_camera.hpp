@@ -8,9 +8,16 @@ DepthFrame convertOakFrame(dai::ImgFrame& image);
 enum class SubpixelMode { Preset, Off, ThreeBits };
 inline constexpr auto defaultOakSubpixel = SubpixelMode::Off;
 void configureSubpixel(dai::StereoDepthConfig& config, SubpixelMode mode);
+struct OakCaptureStats {
+    double waitMs = 0;
+    double conversionMs = 0;
+};
+
 struct OakOptions {
     SubpixelMode subpixel = defaultOakSubpixel;
     int decimation = 2;
+    // Optional recording diagnostics. The caller owns these totals until stop().
+    OakCaptureStats* stats = nullptr;
 };
 void configureDecimation(dai::StereoDepthConfig& config, int factor);
 std::unique_ptr<Camera> makeOakCamera(OakOptions options = {});

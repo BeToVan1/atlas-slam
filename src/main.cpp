@@ -236,6 +236,9 @@ int main(int argc, char** argv) try {
             preview(playback);
             return 0;
         }
+#ifdef ATLAS_WITH_DEPTHAI
+        OakCaptureStats oakStats;
+#endif
         std::unique_ptr<Camera> source;
         if (mode == "--oak-record") {
 #ifdef ATLAS_WITH_DEPTHAI
@@ -243,6 +246,7 @@ int main(int argc, char** argv) try {
             if (argc < 3 || argc % 2 == 0 || std::string(argv[2]).rfind("--", 0) == 0)
                 throw std::invalid_argument(usage);
             OakOptions options;
+            options.stats = &oakStats;
             bool haveSubpixel = false, haveDecimation = false;
             for (int i = 3; i < argc; i += 2) {
                 const std::string flag = argv[i], value = argv[i + 1];
@@ -269,12 +273,16 @@ int main(int argc, char** argv) try {
         const auto count = recordFrames(*source, argv[2], limit, &stats);
         source->stop();
         if (mode == "--oak-record" && count && stats.elapsedMs > 0) {
-            std::cerr << std::fixed << std::setprecision(2)
+            std::cout << std::fixed << std::setprecision(2)
                       << "Recording FPS=" << 1000.0 * count / stats.elapsedMs
                       << " missing=" << stats.missing << " non_increasing=" << stats.nonIncreasing
                       << "\nMean ms/frame: capture (wait + conversion)=" << stats.captureMs / count
                       << " validation=" << stats.validationMs / count
                       << " write=" << stats.writeMs / count << '\n';
+#ifdef ATLAS_WITH_DEPTHAI
+            std::cout << "Mean ms/frame: queue_wait=" << oakStats.waitMs / count
+                      << " conversion=" << oakStats.conversionMs / count << '\n';
+#endif
         }
         std::cout << "Recorded " << count << " frames to " << argv[2] << '\n';
         return 0;
