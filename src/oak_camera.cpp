@@ -39,6 +39,14 @@ void configureSubpixel(dai::StereoDepthConfig& config, SubpixelMode mode) {
     if (mode == SubpixelMode::ThreeBits) config.setSubpixelFractionalBits(3);
 }
 
+// Isolate the post-decimation filters without changing stereo matching or resolution.
+void disableDepthFilters(dai::StereoDepthConfig& config) {
+    config.setMedianFilter(dai::StereoDepthConfig::MedianFilter::MEDIAN_OFF);
+    config.postProcessing.speckleFilter.enable = false;
+    config.postProcessing.spatialFilter.enable = false;
+    config.postProcessing.temporalFilter.enable = false;
+}
+
 void configureDecimation(dai::StereoDepthConfig& config, int factor) {
     if (factor != 1 && factor != 2)
         throw std::invalid_argument("Expected decimation factor 1 or 2.");
@@ -65,8 +73,10 @@ public:
         auto& config = *stereo->initialConfig;
         configureSubpixel(config, options.subpixel);
         configureDecimation(config, options.decimation);
+        if (options.bypassFilters) disableDepthFilters(config);
         // Recording status belongs on stdout. Keep preview output separate.
         auto& log = options.stats ? std::cout : std::cerr;
+        if (options.bypassFilters) log << "OAK median, speckle, spatial and temporal filters disabled.\n";
         log << "OAK decimation factor: " << options.decimation << '\n';
         log << "OAK subpixel configuration: ";
         if (config.getSubpixel())

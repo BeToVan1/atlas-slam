@@ -242,7 +242,7 @@ int main(int argc, char** argv) try {
         std::unique_ptr<Camera> source;
         if (mode == "--oak-record") {
 #ifdef ATLAS_WITH_DEPTHAI
-            const char* usage = "Usage: atlas --oak-record FILE [--subpixel off|3] [--decimation 1|2]";
+            const char* usage = "Usage: atlas --oak-record FILE [--subpixel off|3] [--decimation 1|2] [--filters off]";
             if (argc < 3 || argc % 2 == 0 || std::string(argv[2]).rfind("--", 0) == 0)
                 throw std::invalid_argument(usage);
             OakOptions options;
@@ -256,6 +256,8 @@ int main(int argc, char** argv) try {
                 } else if (flag == "--decimation" && !haveDecimation && (value == "1" || value == "2")) {
                     options.decimation = value == "1" ? 1 : 2;
                     haveDecimation = true;
+                } else if (flag == "--filters" && !options.bypassFilters && value == "off") {
+                    options.bypassFilters = true;
                 } else {
                     throw std::invalid_argument(usage);
                 }

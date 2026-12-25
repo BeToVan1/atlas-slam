@@ -30,6 +30,16 @@ int main() try {
         return 4;
     } catch (const std::invalid_argument&) {}
 
+    if (OakOptions{}.bypassFilters) throw std::runtime_error("Filters must be kept by default.");
+    config.setMedianFilter(dai::StereoDepthConfig::MedianFilter::KERNEL_7x7);
+    auto& post = config.postProcessing;
+    post.speckleFilter.enable = post.spatialFilter.enable = post.temporalFilter.enable = true;
+    disableDepthFilters(config);
+    if (config.getMedianFilter() != dai::StereoDepthConfig::MedianFilter::MEDIAN_OFF ||
+        post.speckleFilter.enable || post.spatialFilter.enable || post.temporalFilter.enable ||
+        post.decimationFilter.decimationFactor != 2 || !config.getSubpixel())
+        throw std::runtime_error("Unexpected depth filter configuration.");
+
     auto camera = makeOakCamera();
     camera->stop();
     camera->stop();

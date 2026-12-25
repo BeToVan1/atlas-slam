@@ -16,8 +16,10 @@ struct OakCaptureStats {
 struct OakOptions {
     SubpixelMode subpixel = defaultOakSubpixel;
     int decimation = 2;
+    bool bypassFilters = false;
     // Optional recording diagnostics. The caller owns these totals until stop().
     OakCaptureStats* stats = nullptr;
 };
+void disableDepthFilters(dai::StereoDepthConfig& config);
 void configureDecimation(dai::StereoDepthConfig& config, int factor);
 std::unique_ptr<Camera> makeOakCamera(OakOptions options = {});
