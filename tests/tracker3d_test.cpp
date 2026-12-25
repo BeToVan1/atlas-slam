@@ -95,7 +95,7 @@ int main() try {
         if (!aided.accepted() || after.angle > 1 || after.peak > .05) return 18;
     }
 
-    // Run calibration, integration and both ICP paths on a synchronized synthetic pair.
+    // Run calibration, integration and all three ICP paths on a synchronized synthetic pair.
     std::vector<atlas::SensorStamp> gyro;
     std::vector<atlas::Rates> rates;
     const double turnRad = 20 * std::acos(-1.) / 180.;
@@ -111,12 +111,58 @@ int main() try {
     for (int i = 0; i < 3; ++i) if (!std::getline(rows, line)) return 19;
     std::replace(line.begin(), line.end(), ',', ' ');
     std::istringstream last(line);
-    double columns[9];
+    double columns[12];
     for (auto& column : columns) if (!(last >> column)) return 20;
     if (std::abs(columns[2] - .98 * turnRad) > 1e-5 || columns[6] != 1 ||
         std::abs(columns[7] - turnRad) > .01) return 21;
 
+    // The fixed tracker must keep even an imperfect gyro turn, not refine it back to 20.
+    if (columns[9] != 1 || std::abs(columns[10] - .98 * turnRad) > 1e-5) return 22;
+    std::cout << "20 deg simulated turn: constrained yaw " << columns[10] * 180 / std::acos(-1.)
+              << " deg, translation " << columns[11] << " m\n";
+    for (double yaw : {-10., 0., 10.}) {
+        atlas::Tracker3D fixed(.04, atlas::YawMode::Fixed);
+        const auto truth = cameraPose({.025, -.01, .03}, yaw, 2, -1);
+        if (!fixed.update(render(start, 0)).accepted()) return 23;
+        const double measured = yaw * std::acos(-1.) / 180.;
+        const auto fit = fixed.update(render(start * truth, 1), measured);
+        const auto forward = fit.pose.linear().col(2);
+        if (!fit.accepted() || std::abs(std::atan2(forward.x(), forward.z()) - measured) > 1e-10)
+            return 24;
+        Errors errors;
+        errors.add(fit.pose, truth);
+        errors.report("Fixed yaw with tilt and translation", .015, .3);
+    }
+
+    // Check accumulation across a level quarter turn with accurate and biased readings.
+    for (double scale : {1., .98}) {
+        atlas::Tracker3D fixed(.04, atlas::YawMode::Fixed);
+        const auto level = cameraPose({-.7,1.4,-1.5}, 0, 0, 0);
+        for (int i = 0; i <= 90; ++i) {
+            const auto turn = cameraPose({0,0,0}, i, 0, 0);
+            const auto fit = fixed.update(render(level * turn, i), scale * std::acos(-1.) / 180.);
+            if (!fit.accepted()) return 25;
+            if (i == 90) {
+                const auto forward = fit.pose.linear().col(2);
+                const double heading = std::atan2(forward.x(), forward.z()) * 180 / std::acos(-1.);
+                std::cout << "Quarter turn, gyro scale " << scale << ": " << heading
+                          << " deg, displacement " << fit.pose.translation().norm() << " m\n";
+                if (std::abs(heading - 90 * scale) > .1) return 26;
+            }
+        }
+    }
+
     DepthFrame blank{0,64,48,{40,40,32,24},std::vector<double>(3072, 0)};
+    // Missing gyro and recovery must both retain unconstrained registration.
+    atlas::Tracker3D fallback(.04, atlas::YawMode::Fixed);
+    const auto smallTurn = cameraPose({0,0,0}, 3, 0, 0);
+    if (!fallback.update(render(start, 0)).accepted()) return 27;
+    const auto noGyro = fallback.update(render(start * smallTurn, 1));
+    if (!noGyro.accepted() || !noGyro.pose.linear().isApprox(smallTurn.linear(), .01)) return 28;
+    if (fallback.update(blank).accepted()) return 29;
+    const auto recovered = fallback.update(render(start, 3), std::acos(-1.));
+    if (recovered.state != State::Recovered || !recovered.pose.linear().isIdentity(.01)) return 30;
+
     // Densify a room image so the reduced scan falls below 40% of the pixels.
     const auto room = render(start, 0);
     DepthFrame dense{0, 256, 192, {160,160,129.5,97.5}, {}};

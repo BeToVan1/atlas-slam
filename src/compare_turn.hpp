@@ -9,15 +9,16 @@ struct TimedScan {
     DepthFrame frame;
 };
 
-// Capture first, then run both trackers on exactly the same frames without dropping data.
+// Capture first, then run all three trackers on exactly the same frames without dropping data.
 inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<SensorStamp>& gyro,
                         const std::vector<Rates>& rates, std::ostream& out) {
     if (scans.size() < 2) throw std::runtime_error("Too few scans to compare.");
     const double bias = stationaryBiasY(gyro, rates);
-    Tracker3D baseline(.04), guided(.04);
+    Tracker3D baseline(.04), guided(.04), fixed(.04, YawMode::Fixed);
     std::size_t right = 0;
     out << "frame,seconds,gyro_step_rad,plain_ok,plain_yaw_rad,plain_distance_m,"
-           "guided_ok,guided_yaw_rad,guided_distance_m\n";
+           "guided_ok,guided_yaw_rad,guided_distance_m,"
+           "fixed_ok,fixed_yaw_rad,fixed_distance_m\n";
     auto writeEstimate = [&](const Estimate& e) {
         const auto forward = e.pose.linear().col(2);
         out << ',' << e.accepted() << ',' << std::atan2(forward.x(), forward.z())
@@ -35,6 +36,7 @@ inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<S
         if (yaw) out << *yaw;
         writeEstimate(baseline.update(scan.frame));
         writeEstimate(guided.update(scan.frame, yaw));
+        writeEstimate(fixed.update(scan.frame, yaw));
         out << '\n';
     }
 }

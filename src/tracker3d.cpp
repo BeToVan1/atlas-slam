@@ -1,4 +1,5 @@
 #include "tracker3d.hpp"
+#include "fixed_yaw.hpp"
 #include <open3d/pipelines/registration/Registration.h>
 #include <open3d/pipelines/registration/RobustKernel.h>
 #include <open3d/pipelines/registration/TransformationEstimation.h>
@@ -14,7 +15,7 @@ namespace reg = open3d::pipelines::registration;
 // Local ICP cannot tell similar rooms apart after a prolonged interruption.
 constexpr int maxMisses = 5;
 
-Tracker3D::Tracker3D(double icpVoxelMeters) : voxelMeters(icpVoxelMeters) {
+Tracker3D::Tracker3D(double icpVoxelMeters, YawMode mode) : voxelMeters(icpVoxelMeters), yawMode(mode) {
     if (!std::isfinite(voxelMeters) || voxelMeters < 0)
         throw std::invalid_argument("Invalid ICP voxel width");
 }
@@ -64,9 +65,16 @@ Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYa
         std::make_shared<reg::HuberLoss>(.025));
     // After a rejection, a single interval no longer covers the distance to the reference.
     const Pose3D initial = recovering ? motion : gyroInitialGuess(motion, gyroYawRadians);
-    const auto coarse = reg::RegistrationICP(current, previous, .35, initial.matrix(), plane);
+    const bool fixed = yawMode == YawMode::Fixed && !recovering &&
+                       gyroYawRadians && std::isfinite(*gyroYawRadians);
+    auto align = [&](double distance, const Eigen::Matrix4d& seed) {
+        if (fixed)
+            return fixedYawICP(current, previous, distance, seed, *gyroYawRadians, *plane.kernel_);
+        return reg::RegistrationICP(current, previous, distance, seed, plane);
+    };
+    const auto coarse = align(.35, initial.matrix());
     if (!coarse.transformation_.allFinite()) return reject();
-    auto fine = reg::RegistrationICP(current, previous, .10, coarse.transformation_, plane);
+    auto fine = align(.10, coarse.transformation_);
     if (!fine.transformation_.allFinite() || fine.correspondence_set_.empty() || fine.fitness_ < (recovering ? .60 : .45) ||
         !std::isfinite(fine.inlier_rmse_) || fine.inlier_rmse_ > .075)
         return reject();

@@ -20,10 +20,12 @@ struct Estimate {
     }
 };
 
+enum class YawMode { InitialGuess, Fixed };
+
 class Tracker3D {
 public:
     // Zero keeps the original full-resolution ICP path.
-    explicit Tracker3D(double icpVoxelMeters = 0);
+    explicit Tracker3D(double icpVoxelMeters = 0, YawMode mode = YawMode::InitialGuess);
     // Optional right-positive turn since the preceding update, in radians.
     Estimate update(const DepthFrame& frame, std::optional<double> gyroYawRadians = std::nullopt);
     // Borrow the last accepted local scan until the next update.
@@ -34,6 +36,7 @@ private:
     Estimate reject();
     int misses = 0;
     double voxelMeters;
+    YawMode yawMode;
     Cloud fullScan;
     std::shared_ptr<Cloud> reducedScan;
     const Cloud& reference() const { return reducedScan ? *reducedScan : fullScan; }
