@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -31,6 +32,36 @@ inline StreamStats measureStream(const std::vector<SensorStamp>& stamps) {
             stamps.back().sequence - stamps.front().sequence - intervals, maxGap};
 }
 
+inline double interpolationFraction(double t0, double t1, double t) {
+    if (!std::isfinite(t0) || !std::isfinite(t1) || !std::isfinite(t) ||
+        t1 <= t0 || t < t0 || t > t1)
+        throw std::invalid_argument("Expected a time between two increasing timestamps.");
+    return (t - t0) / (t1 - t0);
+}
+
+inline double interpolateRate(double v0, double v1, double alpha) {
+    return v0 + alpha * (v1 - v0);
+}
+
+struct GyroBracket {
+    std::size_t left, right;
+    double alpha;
+};
+
+// Both streams must already be validated by measureStream. Advance only forward.
+inline std::optional<GyroBracket> findBracket(const std::vector<SensorStamp>& gyro,
+                                              double t, std::size_t& right) {
+    while (right < gyro.size() && gyro[right].seconds < t) ++right;
+    if (right == gyro.size()) return std::nullopt;
+    if (gyro[right].seconds == t) return GyroBracket{right, right, 0};
+    if (right == 0) return std::nullopt;
+    const double t0 = gyro[right - 1].seconds;
+    const double t1 = gyro[right].seconds;
+    // Allow two nominal 100 Hz periods plus 1 ms of jitter.
+    if (t1 - t0 > 0.021) return std::nullopt;
+    return GyroBracket{right - 1, right, interpolationFraction(t0, t1, t)};
+}
+
 struct TimingReport {
     StreamStats depth, gyro;
     double overlap;
@@ -44,14 +75,9 @@ inline TimingReport checkTiming(const std::vector<SensorStamp>& depth,
     const auto g = measureStream(gyro);
     const double start = std::max(depth.front().seconds, gyro.front().seconds);
     const double end = std::min(depth.back().seconds, gyro.back().seconds);
-    std::size_t covered = 0, right = 1;
+    std::size_t covered = 0, right = 0;
     for (const auto& frame : depth) {
-        while (right < gyro.size() && gyro[right].seconds < frame.seconds) ++right;
-        if (right == gyro.size()) break;
-        const double leftTime = gyro[right - 1].seconds;
-        // Allow up to two nominal 100 Hz periods, including timestamp jitter.
-        if (leftTime <= frame.seconds && gyro[right].seconds - leftTime <= 0.021)
-            ++covered;
+        if (findBracket(gyro, frame.seconds, right)) ++covered;
     }
     return {d, g, std::max(0.0, end - start), covered};
 }

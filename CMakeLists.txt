@@ -22,6 +22,9 @@ add_test(NAME sensor_errors COMMAND atlas --check-errors)
 add_executable(atlas_motion src/motion.cpp)
 target_compile_features(atlas_motion PRIVATE cxx_std_17)
 
+add_executable(atlas_interpolate src/interpolate.cpp)
+target_compile_features(atlas_interpolate PRIVATE cxx_std_17)
+
 add_executable(atlas_gyro src/gyro_replay.cpp)
 target_compile_features(atlas_gyro PRIVATE cxx_std_17)
 
