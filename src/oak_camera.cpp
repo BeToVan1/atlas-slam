@@ -40,11 +40,13 @@ void configureSubpixel(dai::StereoDepthConfig& config, SubpixelMode mode) {
 }
 
 // Isolate the post-decimation filters without changing stereo matching or resolution.
-void disableDepthFilters(dai::StereoDepthConfig& config) {
-    config.setMedianFilter(dai::StereoDepthConfig::MedianFilter::MEDIAN_OFF);
-    config.postProcessing.speckleFilter.enable = false;
-    config.postProcessing.spatialFilter.enable = false;
-    config.postProcessing.temporalFilter.enable = false;
+void configureDepthFilters(dai::StereoDepthConfig& config, FilterMode mode) {
+    if (mode == FilterMode::Preset) return;
+    using Median = dai::StereoDepthConfig::MedianFilter;
+    config.setMedianFilter(mode == FilterMode::Median ? Median::KERNEL_7x7 : Median::MEDIAN_OFF);
+    config.postProcessing.speckleFilter.enable = mode == FilterMode::Speckle;
+    config.postProcessing.spatialFilter.enable = mode == FilterMode::Spatial;
+    config.postProcessing.temporalFilter.enable = mode == FilterMode::Temporal;
 }
 
 void configureDecimation(dai::StereoDepthConfig& config, int factor) {
@@ -73,10 +75,13 @@ public:
         auto& config = *stereo->initialConfig;
         configureSubpixel(config, options.subpixel);
         configureDecimation(config, options.decimation);
-        if (options.bypassFilters) disableDepthFilters(config);
+        configureDepthFilters(config, options.filters);
         // Recording status belongs on stdout. Keep preview output separate.
         auto& log = options.stats ? std::cout : std::cerr;
-        if (options.bypassFilters) log << "OAK median, speckle, spatial and temporal filters disabled.\n";
+        const auto& post = config.postProcessing;
+        log << "OAK filters: median=" << (config.getMedianFilter() != dai::StereoDepthConfig::MedianFilter::MEDIAN_OFF)
+            << " speckle=" << post.speckleFilter.enable << " spatial=" << post.spatialFilter.enable
+            << " temporal=" << post.temporalFilter.enable << '\n';
         log << "OAK decimation factor: " << options.decimation << '\n';
         log << "OAK subpixel configuration: ";
         if (config.getSubpixel())

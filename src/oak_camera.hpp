@@ -13,13 +13,15 @@ struct OakCaptureStats {
     double conversionMs = 0;
 };
 
+enum class FilterMode { Preset, Off, Median, Speckle, Spatial, Temporal };
+
 struct OakOptions {
     SubpixelMode subpixel = defaultOakSubpixel;
     int decimation = 2;
-    bool bypassFilters = false;
+    FilterMode filters = FilterMode::Preset;
     // Optional recording diagnostics. The caller owns these totals until stop().
     OakCaptureStats* stats = nullptr;
 };
-void disableDepthFilters(dai::StereoDepthConfig& config);
+void configureDepthFilters(dai::StereoDepthConfig& config, FilterMode mode);
 void configureDecimation(dai::StereoDepthConfig& config, int factor);
 std::unique_ptr<Camera> makeOakCamera(OakOptions options = {});

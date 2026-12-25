@@ -30,15 +30,24 @@ int main() try {
         return 4;
     } catch (const std::invalid_argument&) {}
 
-    if (OakOptions{}.bypassFilters) throw std::runtime_error("Filters must be kept by default.");
-    config.setMedianFilter(dai::StereoDepthConfig::MedianFilter::KERNEL_7x7);
+    using Median = dai::StereoDepthConfig::MedianFilter;
+    config.setMedianFilter(Median::KERNEL_7x7);
     auto& post = config.postProcessing;
     post.speckleFilter.enable = post.spatialFilter.enable = post.temporalFilter.enable = true;
-    disableDepthFilters(config);
-    if (config.getMedianFilter() != dai::StereoDepthConfig::MedianFilter::MEDIAN_OFF ||
-        post.speckleFilter.enable || post.spatialFilter.enable || post.temporalFilter.enable ||
-        post.decimationFilter.decimationFactor != 2 || !config.getSubpixel())
-        throw std::runtime_error("Unexpected depth filter configuration.");
+    configureDepthFilters(config, OakOptions{}.filters);
+    if (config.getMedianFilter() != Median::KERNEL_7x7 || !post.speckleFilter.enable ||
+        !post.spatialFilter.enable || !post.temporalFilter.enable)
+        throw std::runtime_error("Default filter preset changed.");
+    for (auto mode : {FilterMode::Off, FilterMode::Median, FilterMode::Speckle,
+                      FilterMode::Spatial, FilterMode::Temporal}) {
+        configureDepthFilters(config, mode);
+        if (config.getMedianFilter() != (mode == FilterMode::Median ? Median::KERNEL_7x7 : Median::MEDIAN_OFF) ||
+            post.speckleFilter.enable != (mode == FilterMode::Speckle) ||
+            post.spatialFilter.enable != (mode == FilterMode::Spatial) ||
+            post.temporalFilter.enable != (mode == FilterMode::Temporal) ||
+            post.decimationFilter.decimationFactor != 2 || !config.getSubpixel())
+            throw std::runtime_error("Unexpected depth filter configuration.");
+    }
 
     auto camera = makeOakCamera();
     camera->stop();
