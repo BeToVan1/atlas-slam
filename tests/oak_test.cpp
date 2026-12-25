@@ -1,9 +1,22 @@
-#include "oak_camera.hpp"
+#include "sync_options.hpp"
 #include <depthai/depthai.hpp>
 #include <iostream>
 #include <stdexcept>
 
 int main() try {
+    const char* args[] = {"atlas_sync", "--forward", "--subpixel", "3"};
+    const auto forward = atlas::parseSyncOptions(4, args);
+    if (!forward.compare() || forward.subpixel != SubpixelMode::ThreeBits ||
+        std::string(forward.cue(4.99)) != "HOLD STILL" ||
+        std::string(forward.cue(5)).find("MOVE CAMERA") != 0 ||
+        std::string(forward.cue(11)) != "HOLD STILL" ||
+        atlas::parseSyncOptions(2, args).subpixel != SubpixelMode::Off)
+        throw std::runtime_error("Unexpected forward trial configuration.");
+    const char* invalid[] = {"atlas_sync", "--forward", "--compare"};
+    try {
+        atlas::parseSyncOptions(3, invalid);
+        return 6;
+    } catch (const std::invalid_argument&) {}
     dai::StereoDepthConfig config;
     config.setSubpixel(true);
     config.setSubpixelFractionalBits(5);

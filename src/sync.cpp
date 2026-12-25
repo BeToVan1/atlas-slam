@@ -1,4 +1,4 @@
-#include "oak_camera.hpp"
+#include "sync_options.hpp"
 #include "sensor_timing.hpp"
 #ifdef ATLAS_WITH_OPEN3D
 #include "compare_turn.hpp"
@@ -15,16 +15,17 @@
 using namespace std::chrono;
 
 int main(int argc, char** argv) try {
-    const bool stationary = argc == 2 && std::string(argv[1]) == "--stationary";
-    const bool compare = stationary || (argc == 2 && std::string(argv[1]) == "--compare");
+    const auto options = atlas::parseSyncOptions(argc, argv);
+    const bool compare = options.compare();
+    const bool stationary = options.experiment == "--stationary";
+    const bool forward = options.experiment == "--forward";
 #ifndef ATLAS_WITH_OPEN3D
     if (compare) throw std::invalid_argument("Use the combined DepthAI and Open3D build for tracker comparisons.");
 #else
     std::vector<atlas::TimedScan> scans;
     std::vector<atlas::Rates> rates;
 #endif
-    const bool timed = compare || (argc == 2 && std::string(argv[1]) == "--turn");
-    if (argc != 1 && !timed) throw std::invalid_argument("Usage: atlas_sync [--turn | --compare | --stationary]");
+    const bool timed = !options.experiment.empty();
     if (dai::Device::getAllAvailableDevices().empty())
         throw std::runtime_error("No available OAK. Close other camera programs and check USB.");
 
@@ -35,11 +36,13 @@ int main(int argc, char** argv) try {
     std::cout << "Connected IMU: " << model << std::endl;
     if (model.empty() || model == "NONE") throw std::runtime_error("No IMU reported.");
 
-    // Match the live mapper's default stereo settings.
+    // Keep depth filters and resolution identical across precision trials.
     auto stereo = pipeline.create<dai::node::StereoDepth>()->build(true);
     stereo->initialConfig->setDepthUnit(dai::DepthUnit::MILLIMETER);
     stereo->setLeftRightCheck(true);
-    configureSubpixel(*stereo->initialConfig, SubpixelMode::Off);
+    configureSubpixel(*stereo->initialConfig, options.subpixel);
+    const std::string precision = options.subpixel == SubpixelMode::ThreeBits ? "3" : "off";
+    std::cout << "OAK subpixel: " << precision << std::endl;
     configureDepthFilters(*stereo->initialConfig, FilterMode::Off);
     configureDecimation(*stereo->initialConfig, 1);
     auto depthQueue = stereo->depth.createOutputQueue(16, false);
@@ -52,14 +55,17 @@ int main(int argc, char** argv) try {
 
     std::filesystem::create_directories("recordings");
     const auto id = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
-    const auto path = "recordings/sync_" + std::to_string(id) + ".csv";
+    // Keep the timestamp first so paired logs sort chronologically.
+    const auto suffix = std::to_string(id) + (forward ? "_forward" : "") + "_sp" + precision + ".csv";
+    const auto path = "recordings/sync_" + suffix;
     std::ofstream log;
     log.exceptions(std::ios::failbit | std::ios::badbit);
     log.open(path);
     log << "sensor,sequence,device_seconds,x_rad_s,y_rad_s,z_rad_s\n" << std::fixed << std::setprecision(9);
     std::vector<atlas::SensorStamp> depth, gyro;
     pipeline.start();
-    std::cout << (stationary ? "20-second stationary test. Leave the camera untouched." :
+    std::cout << (forward ? "20-second forward test. Keep the scene fixed. Wait for MOVE CAMERA." :
+                  stationary ? "20-second stationary test. Leave the camera untouched." :
                   timed ? "20-second turn test. Hold still until the TURN RIGHT prompt."
                        : "Capturing depth timestamps and gyro rates for 12 seconds...") << std::endl;
     // Match replay calibration to the first gyro sample. Host time limits a stalled capture.
@@ -88,8 +94,7 @@ int main(int argc, char** argv) try {
 #endif
                 elapsed = t - gyro.front().seconds;
                 if (timed && elapsed >= nextCue && elapsed < 20) {
-                    const char* cue = stationary || elapsed < 5 ? "HOLD STILL" :
-                                      elapsed < 15 ? "TURN RIGHT 90 degrees total" : "HOLD STILL";
+                    const char* cue = options.cue(elapsed);
                     std::cout << int(elapsed) << " s  " << cue << std::endl;
                     nextCue = int(elapsed) + 1;
                 }
@@ -120,7 +125,7 @@ int main(int argc, char** argv) try {
     if (compare) {
         pipeline.stop();
         std::cout << "Capture complete. Comparing ICP on " << scans.size() << " scans..." << std::endl;
-        const auto result = "recordings/compare_" + std::to_string(id) + ".csv";
+        const auto result = "recordings/compare_" + suffix;
         std::ofstream output;
         output.exceptions(std::ios::failbit | std::ios::badbit);
         output.open(result);

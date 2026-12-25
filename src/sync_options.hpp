@@ -1,0 +1,41 @@
+#pragma once
+#include "oak_camera.hpp"
+#include <stdexcept>
+#include <string>
+
+namespace atlas {
+struct SyncOptions {
+    std::string experiment;
+    SubpixelMode subpixel = SubpixelMode::Off;
+
+    bool compare() const {
+        return experiment == "--compare" || experiment == "--stationary" || experiment == "--forward";
+    }
+
+    const char* cue(double seconds) const {
+        if (seconds < 5 || experiment == "--stationary") return "HOLD STILL";
+        if (experiment == "--forward")
+            return seconds < 11 ? "MOVE CAMERA FORWARD one paper length" : "HOLD STILL";
+        return seconds < 15 ? "TURN RIGHT 90 degrees total" : "HOLD STILL";
+    }
+};
+
+inline SyncOptions parseSyncOptions(int argc, const char* const* argv) {
+    const char* usage = "Usage: atlas_sync [--turn | --compare | --stationary | --forward] [--subpixel off|3]";
+    SyncOptions options;
+    bool havePrecision = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--subpixel" && !havePrecision && i + 1 < argc) {
+            const std::string value = argv[++i];
+            if (value != "off" && value != "3") throw std::invalid_argument(usage);
+            options.subpixel = value == "3" ? SubpixelMode::ThreeBits : SubpixelMode::Off;
+            havePrecision = true;
+        } else if (options.experiment.empty() && (arg == "--turn" || arg == "--compare" ||
+                   arg == "--stationary" || arg == "--forward")) {
+            options.experiment = arg;
+        } else throw std::invalid_argument(usage);
+    }
+    return options;
+}
+}
