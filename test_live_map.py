@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 from threading import Event
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -12,6 +13,15 @@ from live_map import TRACKER, save_snapshot, stream_map
 
 
 class LiveMapTests(unittest.TestCase):
+    def test_live_subpixel(self):
+        with self.assertRaises(ValueError):
+            stream_map("saved.atlas", Event(), deque(), subpixel="3")
+        for mode in ("off", "3"):
+            with patch("live_map.subprocess.Popen", side_effect=OSError("mock camera")) as launch:
+                with self.assertRaisesRegex(OSError, "mock camera"):
+                    stream_map(None, Event(), deque(), subpixel=mode)
+                self.assertEqual(launch.call_args.args[0][-2:], ["--subpixel", mode])
+
     def test_snapshot(self):
         points = np.array([[1., -2., 3.], [0., 1., 2.]])
         with tempfile.TemporaryDirectory() as folder:

@@ -19,8 +19,12 @@ from live_view import Scene, read_frames
 TRACKER = Path(__file__).parent / "build/live/Release/atlas_track.exe"
 
 
-def stream_map(recording, stop, updates, max_depth=None, min_frames=1):
+def stream_map(recording, stop, updates, max_depth=None, min_frames=1, subpixel=None):
     command = [TRACKER, "--live", "--viewer"]
+    if subpixel is not None:
+        if recording or subpixel not in ("off", "3"):
+            raise ValueError("Subpixel mode requires live OAK capture and off or 3")
+        command.extend(["--subpixel", subpixel])
     if max_depth is not None:
         command.extend(["--max-depth", str(max_depth)])
     if min_frames != 1:
@@ -69,7 +73,7 @@ def save_snapshot(cloud, path):
 
 
 class LiveMap(QWidget):
-    def __init__(self, recording=None, max_depth=None, min_frames=1):
+    def __init__(self, recording=None, max_depth=None, min_frames=1, subpixel=None):
         super().__init__()
         self.setWindowTitle("ATLAS  /  Live mapping")
         self.resize(1120, 760)
@@ -90,6 +94,8 @@ class LiveMap(QWidget):
         brand.setObjectName("brand")
         header.addWidget(brand)
         source = "Map replay" if recording else "OAK live"
+        if subpixel is not None:
+            source += f"   |   Subpixel {subpixel}"
         if max_depth is not None:
             source += f"   |   Depth up to {max_depth:g} m"
         if min_frames > 1:
@@ -120,7 +126,7 @@ class LiveMap(QWidget):
         self.stop = Event()
         self.updates = deque(maxlen=1)
         self.worker = ThreadPoolExecutor(max_workers=1)
-        self.task = self.worker.submit(stream_map, recording, self.stop, self.updates, max_depth, min_frames)
+        self.task = self.worker.submit(stream_map, recording, self.stop, self.updates, max_depth, min_frames, subpixel)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.advance)
         self.timer.start(16)
@@ -179,7 +185,10 @@ if __name__ == "__main__":
     parser.add_argument("recording", nargs="?")
     parser.add_argument("--max-depth", type=float, help="Maximum forward depth added to the map in meters")
     parser.add_argument("--min-frames", type=int, default=1, help="Distinct accepted frames required per voxel")
+    parser.add_argument("--subpixel", choices=("off", "3"), help="Live OAK disparity precision in fractional bits")
     args = parser.parse_args()
+    if args.recording and args.subpixel is not None:
+        parser.error("--subpixel only applies to live OAK capture")
     if not 1 <= args.min_frames <= 2147483647:
         parser.error("--min-frames must be a positive 32-bit integer")
     if args.max_depth is not None and (not np.isfinite(args.max_depth) or args.max_depth <= 0):
@@ -187,6 +196,6 @@ if __name__ == "__main__":
     if not TRACKER.exists():
         parser.error("Build atlas_track in build/live with Open3D and DepthAI enabled in Release.")
     app = QApplication([])
-    viewer = LiveMap(args.recording, args.max_depth, args.min_frames)
+    viewer = LiveMap(args.recording, args.max_depth, args.min_frames, args.subpixel)
     viewer.show()
     raise SystemExit(app.exec())
