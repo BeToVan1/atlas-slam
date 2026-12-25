@@ -8,6 +8,7 @@
 #include <io.h>
 #endif
 #include <cstdio>
+#include <chrono>
 #include <string>
 #include <vector>
 #include <iomanip>
@@ -44,13 +45,14 @@ void sendFrame(std::uint64_t sequence, const atlas::Estimate& result, const atla
 }
 
 int main(int argc, char** argv) try {
-    bool viewer = false, customWidth = false;
+    bool viewer = false, customWidth = false, timing = false;
     double width = 0.10;
     std::string input, output;
-    const char* usage = "Usage: atlas_track [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
+    const char* usage = "Usage: atlas_track [--timing] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--viewer") viewer = true;
+        else if (arg == "--timing") timing = true;
         else if (arg == "--export" && i + 1 < argc && output.empty()) {
             output = argv[++i];
             if (std::filesystem::path(output).extension() != ".ply") throw std::invalid_argument(usage);
@@ -79,9 +81,17 @@ int main(int argc, char** argv) try {
     camera->start();
     if (!viewer && !map) std::cout << std::setprecision(12) << "frame,x,y,z,qx,qy,qz,qw,overlap,rmse_m,assisted,state\n";
     int count = 0;
+    using Clock = std::chrono::steady_clock;
+    double totalMs = 0;
+    int accepted = 0;
     bool anchored = false;
     while (auto frame = camera->capture()) {
+        const auto start = timing ? Clock::now() : Clock::time_point{};
         const auto result = tracker.update(*frame);
+        if (timing) {
+            totalMs += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+            if (result.accepted()) ++accepted;
+        }
         ++count;
         if (map) map->integrate(result, tracker.lastScan());
         if (viewer) {
@@ -101,6 +111,12 @@ int main(int argc, char** argv) try {
     }
     camera->stop();
     if (!count) throw std::runtime_error("No frames in recording");
+    if (timing) {
+        std::cerr << "Tracker updates=" << count << " accepted=" << accepted
+                  << " mean_ms=" << totalMs / count;
+        if (totalMs > 0) std::cerr << " updates_per_second=" << 1000.0 * count / totalMs;
+        std::cerr << '\n';
+    }
     if (map) {
         map->save(output);
         std::cerr << "samples=" << map->samples() << " voxels=" << map->size()

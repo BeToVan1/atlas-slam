@@ -18,6 +18,18 @@ int main() try {
         config.getMedianFilter() != median)
         throw std::runtime_error("Unexpected stereo settings.");
 
+    configureDecimation(config, 1);
+    if (config.postProcessing.decimationFilter.decimationFactor != 1 ||
+        !config.getSubpixel() || config.getMedianFilter() != median)
+        throw std::runtime_error("Full resolution configuration failed.");
+    configureDecimation(config, OakOptions{}.decimation);
+    if (config.postProcessing.decimationFilter.decimationFactor != 2)
+        throw std::runtime_error("Unexpected default decimation.");
+    try {
+        configureDecimation(config, 0);
+        return 4;
+    } catch (const std::invalid_argument&) {}
+
     auto camera = makeOakCamera();
     camera->stop();
     camera->stop();

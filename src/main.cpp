@@ -227,11 +227,7 @@ int main(int argc, char** argv) try {
         return 0;
     }
     if (mode == "--record" || mode == "--play" || mode == "--oak-record") {
-        if (mode == "--oak-record") {
-            if (argc != 3 && !(argc == 5 && std::string(argv[3]) == "--subpixel" &&
-                               (std::string(argv[4]) == "off" || std::string(argv[4]) == "3")))
-                throw std::runtime_error("Usage: atlas --oak-record FILE [--subpixel off|3]");
-        } else if (argc != 3) {
+        if (mode != "--oak-record" && argc != 3) {
             throw std::runtime_error("Usage: atlas " + mode + " FILE");
         }
         if (mode == "--play") {
@@ -243,10 +239,24 @@ int main(int argc, char** argv) try {
         std::unique_ptr<Camera> source;
         if (mode == "--oak-record") {
 #ifdef ATLAS_WITH_DEPTHAI
-            auto subpixel = defaultOakSubpixel;
-            if (argc == 5)
-                subpixel = std::string(argv[4]) == "off" ? SubpixelMode::Off : SubpixelMode::ThreeBits;
-            source = makeOakCamera(subpixel);
+            const char* usage = "Usage: atlas --oak-record FILE [--subpixel off|3] [--decimation 1|2]";
+            if (argc < 3 || argc % 2 == 0 || std::string(argv[2]).rfind("--", 0) == 0)
+                throw std::invalid_argument(usage);
+            OakOptions options;
+            bool haveSubpixel = false, haveDecimation = false;
+            for (int i = 3; i < argc; i += 2) {
+                const std::string flag = argv[i], value = argv[i + 1];
+                if (flag == "--subpixel" && !haveSubpixel && (value == "off" || value == "3")) {
+                    options.subpixel = value == "off" ? SubpixelMode::Off : SubpixelMode::ThreeBits;
+                    haveSubpixel = true;
+                } else if (flag == "--decimation" && !haveDecimation && (value == "1" || value == "2")) {
+                    options.decimation = value == "1" ? 1 : 2;
+                    haveDecimation = true;
+                } else {
+                    throw std::invalid_argument(usage);
+                }
+            }
+            source = makeOakCamera(options);
 #else
             throw std::runtime_error("Rebuild with -DATLAS_WITH_DEPTHAI=ON for OAK recording.");
 #endif

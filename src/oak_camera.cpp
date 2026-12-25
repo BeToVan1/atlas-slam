@@ -37,13 +37,19 @@ void configureSubpixel(dai::StereoDepthConfig& config, SubpixelMode mode) {
     if (mode == SubpixelMode::ThreeBits) config.setSubpixelFractionalBits(3);
 }
 
+void configureDecimation(dai::StereoDepthConfig& config, int factor) {
+    if (factor != 1 && factor != 2)
+        throw std::invalid_argument("Expected decimation factor 1 or 2.");
+    config.postProcessing.decimationFilter.decimationFactor = factor;
+}
+
 namespace {
 class OakCamera final : public Camera {
-    const SubpixelMode mode;
+    const OakOptions options;
     std::unique_ptr<dai::Pipeline> pipeline;
     std::shared_ptr<dai::MessageQueue> depth;
 public:
-    explicit OakCamera(SubpixelMode mode) : mode(mode) {}
+    explicit OakCamera(OakOptions options) : options(options) {}
 
     void start() override {
         stop();
@@ -55,7 +61,9 @@ public:
         stereo->initialConfig->setDepthUnit(dai::DepthUnit::MILLIMETER);
         stereo->setLeftRightCheck(true);
         auto& config = *stereo->initialConfig;
-        configureSubpixel(config, mode);
+        configureSubpixel(config, options.subpixel);
+        configureDecimation(config, options.decimation);
+        std::cerr << "OAK decimation factor: " << options.decimation << '\n';
         std::cerr << "OAK subpixel configuration: ";
         if (config.getSubpixel())
             std::cerr << config.getSubpixelFractionalBits() << " fractional bits\n";
@@ -92,6 +100,6 @@ public:
 };
 }
 
-std::unique_ptr<Camera> makeOakCamera(SubpixelMode mode) {
-    return std::make_unique<OakCamera>(mode);
+std::unique_ptr<Camera> makeOakCamera(OakOptions options) {
+    return std::make_unique<OakCamera>(options);
 }
