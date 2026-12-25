@@ -1,6 +1,8 @@
 #pragma once
 #include "frame_turn.hpp"
 #include "tracker3d.hpp"
+#include <array>
+#include <optional>
 #include <ostream>
 
 namespace atlas {
@@ -8,6 +10,25 @@ struct TimedScan {
     double seconds;
     DepthFrame frame;
 };
+
+// Signed positions and steps use the axes of the first accepted camera pose.
+inline void writeMotion(std::ostream& out, const Estimate& estimate,
+                        std::optional<Eigen::Vector3d>& previous) {
+    if (!estimate.accepted()) {
+        previous.reset();
+        out << ",,,,,,";
+        return;
+    }
+    const Eigen::Vector3d position = estimate.pose.translation();
+    out << ',' << position.x() << ',' << position.y() << ',' << position.z();
+    if (previous) {
+        const Eigen::Vector3d delta = position - *previous;
+        out << ',' << delta.x() << ',' << delta.y() << ',' << delta.z();
+    } else {
+        out << ",,,";  // First frame or recovery. No consecutive pair to measure.
+    }
+    previous = position;
+}
 
 // Capture first, then run all three trackers on exactly the same frames without dropping data.
 inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<SensorStamp>& gyro,
@@ -18,7 +39,12 @@ inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<S
     std::size_t right = 0;
     out << "frame,seconds,gyro_step_rad,plain_ok,plain_yaw_rad,plain_distance_m,"
            "guided_ok,guided_yaw_rad,guided_distance_m,"
-           "fixed_ok,fixed_yaw_rad,fixed_distance_m\n";
+           "fixed_ok,fixed_yaw_rad,fixed_distance_m";
+    for (const auto* tracker : {"plain", "guided", "fixed"})
+        for (const auto* field : {"x", "y", "z", "dx", "dy", "dz"})
+            out << ',' << tracker << '_' << field << "_m";
+    out << '\n';
+    std::array<std::optional<Eigen::Vector3d>, 3> previous{};
     auto writeEstimate = [&](const Estimate& e) {
         const auto forward = e.pose.linear().col(2);
         out << ',' << e.accepted() << ',' << std::atan2(forward.x(), forward.z())
@@ -34,9 +60,11 @@ inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<S
         }
         out << scan.frame.sequence << ',' << scan.seconds - gyro.front().seconds << ',';
         if (yaw) out << *yaw;
-        writeEstimate(baseline.update(scan.frame));
-        writeEstimate(guided.update(scan.frame, yaw));
-        writeEstimate(fixed.update(scan.frame, yaw));
+        const std::array<Estimate, 3> estimates{
+            baseline.update(scan.frame), guided.update(scan.frame, yaw), fixed.update(scan.frame, yaw)};
+        for (const auto& estimate : estimates) writeEstimate(estimate);
+        for (std::size_t k = 0; k < estimates.size(); ++k)
+            writeMotion(out, estimates[k], previous[k]);
         out << '\n';
     }
 }

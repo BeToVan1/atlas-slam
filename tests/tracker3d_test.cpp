@@ -48,6 +48,21 @@ DepthFrame render(const Pose3D& camera, int sequence) {
 
 int main() try {
     using State = atlas::TrackingState;
+    std::optional<Eigen::Vector3d> previous;
+    std::ostringstream motion;
+    atlas::Estimate e{cameraPose({1,2,3}, 90,0,0), 1, 0};
+    atlas::writeMotion(motion, e, previous);
+    e.pose.translation() = Eigen::Vector3d(-1,2,4);
+    atlas::writeMotion(motion, e, previous);
+    if (motion.str() != ",1,2,3,,,,-1,2,4,-2,0,1") return 32;
+    motion.str("");
+    e.state = State::Lost;
+    atlas::writeMotion(motion, e, previous);
+    if (motion.str() != ",,,,,," || previous) return 33;
+    motion.str("");
+    e.state = State::Recovered;
+    atlas::writeMotion(motion, e, previous);
+    if (motion.str() != ",-1,2,4,,,") return 34;
     SimulatedCamera camera;
     camera.start();
     atlas::Tracker3D tracker;
@@ -109,13 +124,24 @@ int main() try {
     std::istringstream rows(csv.str());
     std::string line;
     for (int i = 0; i < 3; ++i) if (!std::getline(rows, line)) return 19;
-    std::replace(line.begin(), line.end(), ',', ' ');
     std::istringstream last(line);
-    double columns[12];
-    for (auto& column : columns) if (!(last >> column)) return 20;
+    // A rejected tracker leaves empty columns, so parse without collapsing delimiters.
+    double columns[30];
+    for (auto& column : columns) {
+        std::string field;
+        if (!std::getline(last, field, ',')) return 20;
+        column = field.empty() ? 0. : std::stod(field);
+    }
     if (std::abs(columns[2] - .98 * turnRad) > 1e-5 || columns[6] != 1 ||
         std::abs(columns[7] - turnRad) > .01) return 21;
 
+    // On the first step from the origin, the signed step equals the new position.
+    for (int i = 0; i < 3; ++i) {
+        const int pos = 12 + 6 * i;
+        const Eigen::Vector3d xyz(columns + pos), delta(columns + pos + 3);
+        if (columns[3 + 3*i] && (!xyz.isApprox(delta) ||
+            std::abs(xyz.norm() - columns[5 + 3*i]) > 1e-5)) return 31;
+    }
     // The fixed tracker must keep even an imperfect gyro turn, not refine it back to 20.
     if (columns[9] != 1 || std::abs(columns[10] - .98 * turnRad) > 1e-5) return 22;
     std::cout << "20 deg simulated turn: constrained yaw " << columns[10] * 180 / std::acos(-1.)
