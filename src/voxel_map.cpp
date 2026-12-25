@@ -20,8 +20,9 @@ void MapMemory::do_deallocate(void* p, std::size_t bytes, std::size_t alignment)
     std::pmr::new_delete_resource()->deallocate(p, bytes, alignment);
 }
 
-VoxelMap::VoxelMap(double meters, double maxDepthMeters)
-    : width(meters), maxDepth(maxDepthMeters), cells(&usage) {
+VoxelMap::VoxelMap(double meters, double maxDepthMeters, int minFrames)
+    : width(meters), maxDepth(maxDepthMeters), threshold(minFrames), cells(&usage) {
+    if (minFrames < 1) throw std::invalid_argument("Minimum frame count must be positive");
     if (!std::isfinite(maxDepth) || maxDepth < 0)
         throw std::invalid_argument("Map depth limit must be finite and nonnegative");
     if (!std::isfinite(width) || width <= 0)
@@ -37,6 +38,8 @@ std::size_t VoxelMap::Hash::operator()(const Key& key) const noexcept {
 
 void VoxelMap::integrate(const Estimate& result, const Cloud& scan) {
     if (!result.accepted()) return; // lastScan() still contains the previous scan.
+    // One integration per accepted frame. Reserve zero for never observed.
+    ++currentFrame;
     for (const auto& point : scan.points_) {
         // Limit each observation in camera coordinates so the map can grow as we walk.
         if (maxDepth > 0 && point.z() > maxDepth) continue;
@@ -50,6 +53,11 @@ void VoxelMap::integrate(const Estimate& result, const Cloud& scan) {
             key[axis] = static_cast<int>(index);
         }
         auto& cell = cells[key];
+        if (cell.lastFrame != currentFrame) {
+            cell.lastFrame = currentFrame;
+            ++cell.frameCount;
+            if (cell.frameCount == threshold) ++visible;
+        }
         ++cell.count;
         cell.mean += (world - cell.mean) / static_cast<double>(cell.count);
         ++observations;
@@ -57,7 +65,7 @@ void VoxelMap::integrate(const Estimate& result, const Cloud& scan) {
 }
 
 void VoxelMap::save(const std::string& path) const {
-    if (cells.empty()) throw std::runtime_error("No accepted points to export");
+    if (visible == 0) throw std::runtime_error("No accepted points to export");
     if (std::filesystem::exists(path)) throw std::runtime_error("Output already exists: " + path);
     // Stream centroids directly to disk without building another full cloud.
     std::ofstream out(path, std::ios::binary);

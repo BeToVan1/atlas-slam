@@ -20,18 +20,19 @@ private:
 
 class VoxelMap {
 public:
-    explicit VoxelMap(double meters, double maxDepthMeters = 0);
+    explicit VoxelMap(double meters, double maxDepthMeters = 0, int minFrames = 1);
     VoxelMap(const VoxelMap&) = delete;
     VoxelMap& operator=(const VoxelMap&) = delete;
     void integrate(const Estimate& result, const Cloud& scan);
     void save(const std::string& path) const;
-    std::size_t size() const { return cells.size(); }
+    std::size_t size() const { return visible; }
     std::uint64_t samples() const { return observations; }
     const MapMemory& memory() const { return usage; }
 
     template<class Visit>
     void forEachPoint(Visit visit) const {
-        for (const auto& entry : cells) visit(entry.second.mean);
+        for (const auto& entry : cells)
+            if (entry.second.frameCount >= threshold) visit(entry.second.mean);
     }
 
 private:
@@ -40,9 +41,14 @@ private:
     struct Cell {
         Eigen::Vector3d mean = Eigen::Vector3d::Zero();
         std::uint64_t count = 0;
+        std::uint64_t frameCount = 0;
+        std::uint64_t lastFrame = 0;
     };
     double width;
     double maxDepth; // Camera forward depth in meters. Zero disables clipping.
+    std::uint64_t threshold;
+    std::uint64_t currentFrame = 0;
+    std::size_t visible = 0;
     std::uint64_t observations = 0;
     MapMemory usage;  // Must outlive the container that allocates from it.
     std::pmr::unordered_map<Key, Cell, Hash> cells;

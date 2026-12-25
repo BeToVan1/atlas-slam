@@ -12,6 +12,32 @@ int main() try {
     using namespace atlas;
     try { VoxelMap bad(0); return 1; } catch (const std::invalid_argument&) {}
     try { VoxelMap bad(1, -1); return 2; } catch (const std::invalid_argument&) {}
+    try { VoxelMap bad(1, 0, 0); return 3; } catch (const std::invalid_argument&) {}
+    VoxelMap confirmed(1, 0, 3);
+    Estimate trusted{Pose3D::Identity(), 1, 0};
+    Cloud hits;
+    auto observe = [&](int count, double x) {
+        hits.points_.assign(count, Eigen::Vector3d(x, 0, 0));
+        confirmed.integrate(trusted, hits);
+    };
+    observe(100, .1);
+    observe(50, .2);
+    observe(1, 2.1); // A different voxel.
+    trusted.state = TrackingState::Lost;
+    observe(100, .3);
+    check(confirmed.size() == 0);
+    trusted.state = TrackingState::Recovered;
+    observe(25, .4);
+    check(confirmed.size() == 1 && confirmed.samples() == 176);
+    int visited = 0;
+    confirmed.forEachPoint([&](const Eigen::Vector3d& p) {
+        ++visited;
+        check(std::abs(p.x() - 30.0 / 175) < 1e-9);
+    });
+    check(visited == 1);
+    observe(1, .5);
+    check(confirmed.size() == 1);
+
     VoxelMap limited(.05, 5);
     Estimate moved{Pose3D::Identity(), 1, 0};
     moved.pose.translation().z() = 8;
