@@ -41,32 +41,59 @@ std::vector<double> centerDepths(const DepthFrame& frame) {
     return patch;
 }
 
+cv::Mat previewPanel(const DepthFrame& frame, const std::string& position, const std::string& mode,
+                     const std::vector<double>& patch, bool ready) {
+    cv::Mat levels(frame.height, frame.width, CV_8U);
+    for (std::size_t i = 0; i < levels.total(); ++i) {
+        const double z = frame.meters.at(i);
+        levels.data[i] = z > 0 && std::isfinite(z)
+            ? 1 + cvRound(220 * (3.0 - std::clamp(z, .4, 3.0)) / 2.6) : 0;
+    }
+    cv::Mat color;
+    cv::applyColorMap(levels, color, cv::COLORMAP_TURBO);
+    color.setTo(cv::Scalar::all(0), levels == 0);
+    const auto box = centerBox(frame);
+    cv::rectangle(color, box, cv::Scalar::all(0), 5);
+    cv::rectangle(color, box, cv::Scalar::all(255), 2);
+    cv::Mat panel;
+    cv::copyMakeBorder(color, panel, 36, 36, 0, 0, cv::BORDER_CONSTANT, cv::Scalar(40,25,15));
+    const auto reading = ready ? std::to_string(std::lround(100 * median(patch))) + " cm"
+                               : "low coverage";
+    cv::putText(panel, position + "  /  subpixel " + mode + "     Center: " + reading +
+                "     Valid: " + std::to_string(patch.size() * 100 / area) + "%",
+                {12,24}, cv::FONT_HERSHEY_SIMPLEX, .54, {210,240,200}, 1, cv::LINE_AA);
+    const auto hint = position == "DEMO" ? "Preview test only    Closes automatically" :
+                      "Fill white box with target    SPACE capture    ESC cancel";
+    cv::putText(panel, hint,
+                {12,panel.rows-12}, cv::FONT_HERSHEY_SIMPLEX, .55, {255,255,255}, 1, cv::LINE_AA);
+    return panel;
+}
+
+constexpr auto title = "ATLAS depth check";
+
+void previewTest() {
+    // No device or measurement log needed to verify the installed GUI backend.
+    DepthFrame demo{0, 640, 400, {450, 450, 320, 200}, std::vector<double>(640 * 400, 2.8)};
+    for (int y = 70; y < 330; ++y)
+        for (int x = 230; x < 410; ++x) demo.meters[y * 640 + x] = 1.;
+    const auto panel = previewPanel(demo, "DEMO", "off", centerDepths(demo), true);
+    const auto box = centerBox(demo);
+    if (panel.at<cv::Vec3b>(36 + box.y, box.x) != cv::Vec3b(255, 255, 255))
+        throw std::runtime_error("Preview outline missing.");
+    cv::imshow(title, panel);
+    cv::waitKey(250);
+    if (cv::getWindowProperty(title, cv::WND_PROP_VISIBLE) < 1)
+        throw std::runtime_error("Preview window is not visible.");
+    cv::waitKey(2750);
+    cv::destroyAllWindows();
+}
+
 void aim(Camera& camera, const std::string& position, const std::string& mode) {
-    const char* title = "ATLAS depth check";
+    std::cout << "Waiting for Space in the ATLAS depth check window." << std::endl;
     while (auto frame = camera.capture()) {
         const auto patch = centerDepths(*frame);
         const bool ready = patch.size() > area / 2;
-        cv::Mat levels(frame->height, frame->width, CV_8U);
-        for (std::size_t i = 0; i < levels.total(); ++i) {
-            const double z = frame->meters.at(i);
-            levels.data[i] = z > 0 && std::isfinite(z)
-                ? 1 + cvRound(220 * (3.0 - std::clamp(z, .4, 3.0)) / 2.6) : 0;
-        }
-        cv::Mat color;
-        cv::applyColorMap(levels, color, cv::COLORMAP_TURBO);
-        color.setTo(cv::Scalar::all(0), levels == 0);
-        const auto box = centerBox(*frame);
-        cv::rectangle(color, box, cv::Scalar::all(0), 3);
-        cv::rectangle(color, box, cv::Scalar::all(255), 1);
-        cv::Mat panel;
-        cv::copyMakeBorder(color, panel, 36, 36, 0, 0, cv::BORDER_CONSTANT, cv::Scalar(40,25,15));
-        const auto reading = ready ? std::to_string(std::lround(100 * median(patch))) + " cm"
-                                   : "low coverage";
-        cv::putText(panel, position + "  /  subpixel " + mode + "     Center: " + reading +
-                    "     Valid: " + std::to_string(patch.size() * 100 / area) + "%",
-                    {12,24}, cv::FONT_HERSHEY_SIMPLEX, .54, {210,240,200}, 1, cv::LINE_AA);
-        cv::putText(panel, "Fill white box with target    SPACE capture    ESC cancel",
-                    {12,panel.rows-12}, cv::FONT_HERSHEY_SIMPLEX, .55, {255,255,255}, 1, cv::LINE_AA);
+        const auto panel = previewPanel(*frame, position, mode, patch, ready);
         cv::imshow(title, panel);
         const int key = cv::waitKey(10);
         if (key == 27 || cv::getWindowProperty(title, cv::WND_PROP_VISIBLE) < 1)
@@ -108,10 +135,18 @@ double measure(Camera& camera, const std::string& position, const std::string& m
 }
 
 int main(int argc, char** argv) try {
+    if (argc == 2 && std::string(argv[1]) == "--demo") {
+        previewTest();
+        return 0;
+    }
     const bool replay = argc == 6 && std::string(argv[1]) == "--replay";
-    const bool preview = argc == 2 && std::string(argv[1]) == "--preview";
-    if (argc != 1 && !replay && !preview)
-        throw std::invalid_argument("Usage: atlas_depth_check [--preview | --replay near_off near_3 far_off far_3]");
+    const bool preview = argc == 1 || (argc == 2 && std::string(argv[1]) == "--preview");
+    const bool terminal = argc == 2 && std::string(argv[1]) == "--no-preview";
+    if (!terminal && !replay && !preview)
+        throw std::invalid_argument("Usage: atlas_depth_check [--preview | --demo | --no-preview | --replay near_off near_3 far_off far_3]");
+    if (!replay)
+        std::cout << (preview ? "LIVE PREVIEW ON - four Space confirmations required."
+                              : "TERMINAL ONLY - no preview window.") << std::endl;
     std::filesystem::create_directories("recordings");
     using namespace std::chrono;
     const auto id = duration_cast<microseconds>(system_clock::now().time_since_epoch()).count();
