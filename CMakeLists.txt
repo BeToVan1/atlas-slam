@@ -22,7 +22,15 @@ add_test(NAME sensor_errors COMMAND atlas --check-errors)
 add_executable(atlas_motion src/motion.cpp)
 target_compile_features(atlas_motion PRIVATE cxx_std_17)
 
+add_executable(atlas_gyro src/gyro_replay.cpp)
+target_compile_features(atlas_gyro PRIVATE cxx_std_17)
+
 if(BUILD_TESTING)
+    add_executable(gyro_test tests/gyro_test.cpp)
+    target_include_directories(gyro_test PRIVATE src)
+    target_compile_features(gyro_test PRIVATE cxx_std_17)
+    add_test(NAME gyro_integration COMMAND gyro_test)
+
     add_executable(capture_stream_test tests/capture_stream_test.cpp)
     target_link_libraries(capture_stream_test PRIVATE atlas_camera)
     add_test(NAME capture_stream COMMAND capture_stream_test)
