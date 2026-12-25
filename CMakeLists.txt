@@ -107,6 +107,10 @@ if(ATLAS_WITH_OPEN3D)
     endfunction()
 
     atlas_geometry_tool(atlas_track src/track.cpp)
+    if(ATLAS_WITH_DEPTHAI)
+        target_compile_definitions(atlas_track PRIVATE ATLAS_WITH_DEPTHAI)
+        add_dependencies(atlas_track atlas)  # Copy DepthAI runtime DLLs alongside the tracker.
+    endif()
     atlas_geometry_tool(atlas_cloud src/cloud.cpp)
     if(BUILD_TESTING)
         atlas_geometry_tool(voxel_map_test tests/voxel_map_test.cpp)

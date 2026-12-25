@@ -8,13 +8,15 @@
 // One producer, one consumer. The camera must outlive the stream.
 class CaptureStream {
 public:
-    explicit CaptureStream(Camera& camera);
+    enum class Policy { KeepAll, Latest };
+    explicit CaptureStream(Camera& camera, Policy policy = Policy::KeepAll);
     ~CaptureStream();
     std::optional<DepthFrame> next();
 
 private:
     void produce(Camera& camera);
 
+    const Policy policy;
     std::mutex mutex;
     std::condition_variable changed;
     std::optional<DepthFrame> pending; // A queue with room for one frame.

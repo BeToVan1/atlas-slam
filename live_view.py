@@ -118,6 +118,7 @@ class Scene(QWidget):
     def __init__(self, kinect=False):
         super().__init__()
         self.kinect = kinect
+        self.focus_depth = 2.7 if kinect else 1.25
         self.frames = []
         self.index = 0
         self.solo = False
@@ -160,7 +161,7 @@ class Scene(QWidget):
         c, d = np.cos(self.tilt), np.sin(self.tilt)
         # Orthographic view. Center the simulated room relative to the first pose.
         matrix = scale * np.array([[a, b*d], [0, -c], [b, -a*d]])
-        origin = [width/2 + self.pan.x(), height/2 + self.pan.y()] - np.array([0, 0, 2.7 if self.kinect else 1.25]) @ matrix
+        origin = [width/2 + self.pan.x(), height/2 + self.pan.y()] - np.array([0, 0, self.focus_depth]) @ matrix
 
         def project(x, y, z):
             return QPointF(*([x, y, z] @ matrix + origin))

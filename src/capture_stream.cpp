@@ -1,8 +1,8 @@
 #include "capture_stream.hpp"
 #include <utility>
 
-CaptureStream::CaptureStream(Camera& camera)
-    : worker([this, &camera] { produce(camera); }) {}
+CaptureStream::CaptureStream(Camera& camera, Policy policy)
+    : policy(policy), worker([this, &camera] { produce(camera); }) {}
 
 CaptureStream::~CaptureStream() {
     {
@@ -20,7 +20,7 @@ void CaptureStream::produce(Camera& camera) {
         while (true) {
             {
                 std::unique_lock<std::mutex> lock(mutex);
-                changed.wait(lock, [this] { return cancelled || !pending; });
+                changed.wait(lock, [this] { return cancelled || policy == Policy::Latest || !pending; });
                 if (cancelled) break;
             }
 

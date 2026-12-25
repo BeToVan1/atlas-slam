@@ -7,6 +7,7 @@ class TestCamera final : public Camera {
 public:
     std::promise<void> captured;
     std::thread::id producer;
+    std::promise<void> ended;
     bool stopped = false;
     bool fail = false;
     int index = 0;
@@ -19,7 +20,7 @@ public:
         const auto n = static_cast<std::uint64_t>(index++);
         return DepthFrame{n, 1, 1, {1,1,0,0}, {double(n)}};
     }
-    void stop() noexcept override { stopped = true; }
+    void stop() noexcept override { stopped = true; ended.set_value(); }
 };
 
 int main() try {
@@ -41,6 +42,15 @@ int main() try {
         ready.wait(); // No consumer. The producer must stop even with a full slot.
     }
     if (!abandoned.stopped || abandoned.index != 1) return 4;
+
+    // A slow live consumer sees the newest frame instead of a backlog.
+    TestCamera live;
+    auto ended = live.ended.get_future();
+    {
+        CaptureStream stream(live, CaptureStream::Policy::Latest);
+        ended.wait();
+        if (stream.next().value().sequence != 499 || stream.next()) return 9;
+    }
 
     TestCamera broken;
     broken.fail = true;

@@ -1,0 +1,44 @@
+"""Integration tests for the threaded map stream and local PLY snapshots."""
+from collections import deque
+from pathlib import Path
+import subprocess
+import tempfile
+from threading import Event
+import unittest
+
+import numpy as np
+
+from live_map import TRACKER, save_snapshot, stream_map
+
+
+class LiveMapTests(unittest.TestCase):
+    def test_snapshot(self):
+        points = np.array([[1., -2., 3.], [0., 1., 2.]])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "scan.ply"
+            save_snapshot(points, path)
+            header, xyz = path.read_bytes().split(b"end_header\n")
+            self.assertIn(b"element vertex 2", header)
+            np.testing.assert_array_equal(np.frombuffer(xyz, "<f8").reshape(-1, 3), points)
+            with self.assertRaises(FileExistsError):
+                save_snapshot(points, path)
+
+    @unittest.skipUnless(TRACKER.exists(), "Build the combined live target first")
+    def test_map_stream(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sim.atlas"
+            subprocess.run([TRACKER.with_name("atlas.exe"), "--record", path], check=True,
+                           stdout=subprocess.PIPE, timeout=20)
+            updates = deque()
+            stream_map(path, Event(), updates)
+            self.assertEqual([frame.sequence for frame, _ in updates], list(range(36)))
+            self.assertGreater(len(updates[-1][0].cloud), len(updates[0][0].cloud))
+            self.assertGreater(updates[-1][1], 0)
+            stop = Event()
+            stop.set()
+            stream_map(path, stop, deque())
+
+    @unittest.skipUnless(TRACKER.exists(), "Build the combined live target first")
+    def test_missing_file(self):
+        with self.assertRaisesRegex(RuntimeError, "Cannot open recording"):
+            stream_map("missing-live-recording.atlas", Event(), deque())

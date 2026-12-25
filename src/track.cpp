@@ -2,6 +2,10 @@
 #include <filesystem>
 #include "tracker3d.hpp"
 #include "recording.hpp"
+#include "capture_stream.hpp"
+#ifdef ATLAS_WITH_DEPTHAI
+#include "oak_camera.hpp"
+#endif
 #include "simulated_camera.hpp"
 #ifdef _WIN32
 #include <fcntl.h>
@@ -46,13 +50,14 @@ void sendFrame(std::uint64_t sequence, const atlas::Estimate& result, const atla
 }
 
 int main(int argc, char** argv) try {
-    bool viewer = false, customWidth = false, timing = false;
+    bool live = false, viewer = false, customWidth = false, timing = false;
     double width = 0.10, icpVoxel = 0;
     std::string input, output;
-    const char* usage = "Usage: atlas_track [--timing] [--icp-voxel meters] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
+    const char* usage = "Usage: atlas_track [--live --viewer] [--timing] [--icp-voxel meters] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--viewer") viewer = true;
+        if (arg == "--live") live = true;
+        else if (arg == "--viewer") viewer = true;
         else if (arg == "--timing") timing = true;
         else if (arg == "--icp-voxel" && i + 1 < argc && icpVoxel == 0) {
             const std::string value = argv[++i];
@@ -73,8 +78,13 @@ int main(int argc, char** argv) try {
         } else if (arg.rfind("-", 0) != 0 && input.empty()) input = arg;
         else throw std::invalid_argument(usage);
     }
+    if (live) {
+        if (!viewer || !output.empty()) throw std::invalid_argument(usage);
+        if (!customWidth) width = .05;
+        if (icpVoxel == 0) icpVoxel = .04;
+    }
     std::unique_ptr<atlas::VoxelMap> map;
-    if (!output.empty()) map = std::make_unique<atlas::VoxelMap>(width);
+    if (live || !output.empty()) map = std::make_unique<atlas::VoxelMap>(width);
     else if (customWidth) throw std::invalid_argument(usage);
 #ifdef _WIN32
     if (viewer && _setmode(_fileno(stdout), _O_BINARY) == -1)
@@ -82,10 +92,24 @@ int main(int argc, char** argv) try {
 #endif
     std::unique_ptr<Camera> camera;
     if (!input.empty()) camera = std::make_unique<PlaybackCamera>(input);
-    else camera = std::make_unique<SimulatedCamera>();
+    else if (live) {
+#ifdef ATLAS_WITH_DEPTHAI
+        OakOptions options;
+        options.decimation = 1;
+        options.filters = FilterMode::Off;
+        camera = makeOakCamera(options);
+#else
+        throw std::runtime_error("Build with DepthAI and Open3D for live OAK capture.");
+#endif
+    } else camera = std::make_unique<SimulatedCamera>();
 
     atlas::Tracker3D tracker(icpVoxel);
-    camera->start();
+    // The capture worker owns camera start/stop. Replays must process every frame.
+    std::unique_ptr<CaptureStream> stream;
+    if (live) {
+        const auto policy = input.empty() ? CaptureStream::Policy::Latest : CaptureStream::Policy::KeepAll;
+        stream = std::make_unique<CaptureStream>(*camera, policy);
+    } else camera->start();
     if (!viewer && !map) std::cout << std::setprecision(12) << "frame,x,y,z,qx,qy,qz,qw,overlap,rmse_m,assisted,state\n";
     int count = 0;
     using Clock = std::chrono::steady_clock;
@@ -93,7 +117,7 @@ int main(int argc, char** argv) try {
     int accepted = 0;
     std::size_t fullPoints = 0, trackingPoints = 0;
     bool anchored = false;
-    while (auto frame = camera->capture()) {
+    while (auto frame = stream ? stream->next() : camera->capture()) {
         const auto start = timing ? Clock::now() : Clock::time_point{};
         const auto result = tracker.update(*frame);
         if (timing) {
@@ -109,6 +133,7 @@ int main(int argc, char** argv) try {
         if (viewer) {
             sendFrame(frame->sequence, result, tracker.lastScan(), map.get());
             if (!std::cout) throw std::runtime_error("Viewer disconnected");
+            if (live && result.state == atlas::TrackingState::RestartRequired) break;
         }
         if (viewer || map) continue;
         const auto& t = result.pose.translation();
@@ -121,7 +146,8 @@ int main(int argc, char** argv) try {
         std::cout << ',' << (result.state == atlas::TrackingState::Assisted)
                   << ',' << static_cast<int>(result.state) << '\n';
     }
-    camera->stop();
+    if (stream) stream.reset();
+    else camera->stop();
     if (!count) throw std::runtime_error("No frames in recording");
     if (timing) {
         std::cerr << "Tracker updates=" << count << " accepted=" << accepted
@@ -131,7 +157,7 @@ int main(int argc, char** argv) try {
         if (totalMs > 0) std::cerr << " updates_per_second=" << 1000.0 * count / totalMs;
         std::cerr << '\n';
     }
-    if (map) {
+    if (!output.empty()) {
         map->save(output);
         std::cerr << "samples=" << map->samples() << " voxels=" << map->size()
                   << " raw_xyz_bytes=" << map->samples() * 3 * sizeof(double)
