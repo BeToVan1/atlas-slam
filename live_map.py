@@ -19,8 +19,10 @@ from live_view import Scene, read_frames
 TRACKER = Path(__file__).parent / "build/live/Release/atlas_track.exe"
 
 
-def stream_map(recording, stop, updates):
+def stream_map(recording, stop, updates, max_depth=None):
     command = [TRACKER, "--live", "--viewer"]
+    if max_depth is not None:
+        command.extend(["--max-depth", str(max_depth)])
     if recording:
         command.append(recording)
     env = dict(os.environ, OMP_NUM_THREADS="4", OPENCV_LOG_LEVEL="ERROR", DEPTHAI_LEVEL="error")
@@ -31,7 +33,7 @@ def stream_map(recording, stop, updates):
             cloud = np.empty((0, 3))
             start = None
             fps = 0.
-            for index, frame in enumerate(read_frames(proc.stdout)):
+            for index, frame in enumerate(read_frames(proc.stdout, allow_empty_map=max_depth is not None)):
                 if stop.is_set():
                     return
                 if len(frame.cloud):
@@ -65,7 +67,7 @@ def save_snapshot(cloud, path):
 
 
 class LiveMap(QWidget):
-    def __init__(self, recording=None):
+    def __init__(self, recording=None, max_depth=None):
         super().__init__()
         self.setWindowTitle("ATLAS  /  Live mapping")
         self.resize(1120, 760)
@@ -86,6 +88,8 @@ class LiveMap(QWidget):
         brand.setObjectName("brand")
         header.addWidget(brand)
         source = "Map replay" if recording else "OAK live"
+        if max_depth is not None:
+            source += f"   |   Depth up to {max_depth:g} m"
         header.addWidget(QLabel(f"   /   {source}    ·    4 cm ICP    ·    5 cm map"))
         header.addStretch()
         self.scene = Scene()
@@ -112,7 +116,7 @@ class LiveMap(QWidget):
         self.stop = Event()
         self.updates = deque(maxlen=1)
         self.worker = ThreadPoolExecutor(max_workers=1)
-        self.task = self.worker.submit(stream_map, recording, self.stop, self.updates)
+        self.task = self.worker.submit(stream_map, recording, self.stop, self.updates, max_depth)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.advance)
         self.timer.start(16)
@@ -169,10 +173,13 @@ class LiveMap(QWidget):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("recording", nargs="?")
+    parser.add_argument("--max-depth", type=float, help="Maximum forward depth added to the map in meters")
     args = parser.parse_args()
+    if args.max_depth is not None and (not np.isfinite(args.max_depth) or args.max_depth <= 0):
+        parser.error("--max-depth must be finite and positive")
     if not TRACKER.exists():
         parser.error("Build atlas_track in build/live with Open3D and DepthAI enabled in Release.")
     app = QApplication([])
-    viewer = LiveMap(args.recording)
+    viewer = LiveMap(args.recording, args.max_depth)
     viewer.show()
     raise SystemExit(app.exec())

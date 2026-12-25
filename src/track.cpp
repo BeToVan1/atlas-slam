@@ -51,15 +51,21 @@ void sendFrame(std::uint64_t sequence, const atlas::Estimate& result, const atla
 
 int main(int argc, char** argv) try {
     bool live = false, viewer = false, customWidth = false, timing = false;
-    double width = 0.10, icpVoxel = 0;
+    double width = 0.10, icpVoxel = 0, maxDepth = 0;
     std::string input, output;
-    const char* usage = "Usage: atlas_track [--live --viewer] [--timing] [--icp-voxel meters] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
+    const char* usage = "Usage: atlas_track [--live --viewer [--max-depth meters]] [--timing] [--icp-voxel meters] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--live") live = true;
         else if (arg == "--viewer") viewer = true;
         else if (arg == "--timing") timing = true;
-        else if (arg == "--icp-voxel" && i + 1 < argc && icpVoxel == 0) {
+        else if (arg == "--max-depth" && i + 1 < argc && maxDepth == 0) {
+            const std::string value = argv[++i];
+            std::size_t used;
+            maxDepth = std::stod(value, &used);
+            if (used != value.size() || !std::isfinite(maxDepth) || maxDepth <= 0)
+                throw std::invalid_argument(usage);
+        } else if (arg == "--icp-voxel" && i + 1 < argc && icpVoxel == 0) {
             const std::string value = argv[++i];
             std::size_t used;
             icpVoxel = std::stod(value, &used);
@@ -78,13 +84,14 @@ int main(int argc, char** argv) try {
         } else if (arg.rfind("-", 0) != 0 && input.empty()) input = arg;
         else throw std::invalid_argument(usage);
     }
+    if (maxDepth && !live) throw std::invalid_argument(usage);
     if (live) {
         if (!viewer || !output.empty()) throw std::invalid_argument(usage);
         if (!customWidth) width = .05;
         if (icpVoxel == 0) icpVoxel = .04;
     }
     std::unique_ptr<atlas::VoxelMap> map;
-    if (live || !output.empty()) map = std::make_unique<atlas::VoxelMap>(width);
+    if (live || !output.empty()) map = std::make_unique<atlas::VoxelMap>(width, maxDepth);
     else if (customWidth) throw std::invalid_argument(usage);
 #ifdef _WIN32
     if (viewer && _setmode(_fileno(stdout), _O_BINARY) == -1)

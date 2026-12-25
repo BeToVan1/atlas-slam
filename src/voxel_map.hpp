@@ -20,7 +20,7 @@ private:
 
 class VoxelMap {
 public:
-    explicit VoxelMap(double meters);
+    explicit VoxelMap(double meters, double maxDepthMeters = 0);
     VoxelMap(const VoxelMap&) = delete;
     VoxelMap& operator=(const VoxelMap&) = delete;
     void integrate(const Estimate& result, const Cloud& scan);
@@ -42,6 +42,7 @@ private:
         std::uint64_t count = 0;
     };
     double width;
+    double maxDepth; // Camera forward depth in meters. Zero disables clipping.
     std::uint64_t observations = 0;
     MapMemory usage;  // Must outlive the container that allocates from it.
     std::pmr::unordered_map<Key, Cell, Hash> cells;

@@ -34,6 +34,13 @@ class LiveMapTests(unittest.TestCase):
             self.assertEqual([frame.sequence for frame, _ in updates], list(range(36)))
             self.assertGreater(len(updates[-1][0].cloud), len(updates[0][0].cloud))
             self.assertGreater(updates[-1][1], 0)
+            clipped = deque()
+            stream_map(path, Event(), clipped, max_depth=0.001)
+            self.assertEqual(len(clipped), len(updates))
+            for (full, _), (empty, _) in zip(updates, clipped):
+                self.assertEqual(len(empty.cloud), 0)
+                self.assertEqual(full.status, empty.status)
+                np.testing.assert_allclose(full.pose, empty.pose, atol=1e-6)
             stop = Event()
             stop.set()
             stream_map(path, stop, deque())

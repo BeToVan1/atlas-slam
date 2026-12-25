@@ -34,13 +34,14 @@ class DisplayFrame(NamedTuple):
     status: str
 
 
-def read_frames(pipe):
+def read_frames(pipe, *, allow_empty_map=False):
     while header := pipe.read(HEADER.size):
         if len(header) != HEADER.size:
             raise ValueError("Incomplete pose header")
         magic, sequence, count, state = HEADER.unpack(header)
         if (magic != b"ATV2" or count > 16 * 1024 * 1024 or state >= len(STATES)
-                or (count > 0) != (state in ACCEPTED)):
+                or (count and state not in ACCEPTED)
+                or (not count and state in ACCEPTED and not allow_empty_map)):
             raise ValueError("Invalid viewer packet")
         size = (12 + 3 * count) * 8
         packet = pipe.read(size)

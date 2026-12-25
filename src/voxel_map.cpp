@@ -20,7 +20,10 @@ void MapMemory::do_deallocate(void* p, std::size_t bytes, std::size_t alignment)
     std::pmr::new_delete_resource()->deallocate(p, bytes, alignment);
 }
 
-VoxelMap::VoxelMap(double meters) : width(meters), cells(&usage) {
+VoxelMap::VoxelMap(double meters, double maxDepthMeters)
+    : width(meters), maxDepth(maxDepthMeters), cells(&usage) {
+    if (!std::isfinite(maxDepth) || maxDepth < 0)
+        throw std::invalid_argument("Map depth limit must be finite and nonnegative");
     if (!std::isfinite(width) || width <= 0)
         throw std::invalid_argument("Voxel width must be finite and positive");
 }
@@ -35,6 +38,8 @@ std::size_t VoxelMap::Hash::operator()(const Key& key) const noexcept {
 void VoxelMap::integrate(const Estimate& result, const Cloud& scan) {
     if (!result.accepted()) return; // lastScan() still contains the previous scan.
     for (const auto& point : scan.points_) {
+        // Limit each observation in camera coordinates so the map can grow as we walk.
+        if (maxDepth > 0 && point.z() > maxDepth) continue;
         const Eigen::Vector3d world = result.pose * point;
         if (!world.allFinite()) continue;
         Key key;

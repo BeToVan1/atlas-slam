@@ -11,6 +11,15 @@ void check(bool ok) {
 int main() try {
     using namespace atlas;
     try { VoxelMap bad(0); return 1; } catch (const std::invalid_argument&) {}
+    try { VoxelMap bad(1, -1); return 2; } catch (const std::invalid_argument&) {}
+    VoxelMap limited(.05, 5);
+    Estimate moved{Pose3D::Identity(), 1, 0};
+    moved.pose.translation().z() = 8;
+    Cloud depths;
+    depths.points_ = {{1, 0, 5}, {0, 0, 5.01}};
+    limited.integrate(moved, depths);
+    check(limited.samples() == 1 && limited.size() == 1);
+    limited.forEachPoint([](const Eigen::Vector3d& p) { check(p.z() == 13); });
     VoxelMap map(1);
     Estimate pose{Pose3D::Identity(), 1, 0};
     Cloud scan;
