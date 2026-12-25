@@ -243,7 +243,7 @@ int main(int argc, char** argv) try {
         std::unique_ptr<Camera> source;
         if (mode == "--oak-record") {
 #ifdef ATLAS_WITH_DEPTHAI
-            auto subpixel = SubpixelMode::Preset;
+            auto subpixel = defaultOakSubpixel;
             if (argc == 5)
                 subpixel = std::string(argv[4]) == "off" ? SubpixelMode::Off : SubpixelMode::ThreeBits;
             source = makeOakCamera(subpixel);

@@ -10,6 +10,7 @@ struct WarmupResult {
 };
 
 inline WarmupResult warmUpDepth(Camera& source) {
+    constexpr int discard = 12; // Coverage can pass before the startup depth shift.
     constexpr int required = 3;
     constexpr int limit = 30;
     constexpr double minimumCoverage = 0.40; // Same coverage floor as Tracker3D.
@@ -17,6 +18,8 @@ inline WarmupResult warmUpDepth(Camera& source) {
     for (int count = 1; count <= limit; ++count) {
         auto frame = source.capture();
         if (!frame) return {count - 1, false};
+        // Count received frames, since device sequence numbers can skip.
+        if (count <= discard) continue;
         const auto& depths = frame->meters;
         const auto valid = std::count_if(depths.begin(), depths.end(),
             [](double z) { return z > 0 && std::isfinite(z); });

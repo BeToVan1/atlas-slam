@@ -11,7 +11,7 @@ int main() try {
     configureSubpixel(config, SubpixelMode::Preset);
     if (!config.getSubpixel() || config.getSubpixelFractionalBits() != 5)
         throw std::runtime_error("Preset was overwritten.");
-    configureSubpixel(config, SubpixelMode::Off);
+    configureSubpixel(config, defaultOakSubpixel);
     if (config.getSubpixel()) throw std::runtime_error("Subpixel still enabled.");
     configureSubpixel(config, SubpixelMode::ThreeBits);
     if (!config.getSubpixel() || config.getSubpixelFractionalBits() != 3 ||

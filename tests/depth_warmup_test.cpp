@@ -25,11 +25,19 @@ void check(bool ok) {
 
 int main() {
     TestCamera camera;
-    camera.counts = {4, 4, 3, 4, 4, 4, 0};
+    camera.counts.assign(16, 4);
     camera.start();
     auto result = warmUpDepth(camera);
-    check(result.ready && result.consumed == 6);
-    check(camera.capture().value().sequence == 6);
+    check(result.ready && result.consumed == 15);
+    check(camera.capture().value().sequence == 15);
+
+    // Two passing checks followed by a miss must reset the streak.
+    camera.counts.assign(19, 4);
+    camera.counts[14] = 3;
+    camera.start();
+    result = warmUpDepth(camera);
+    check(result.ready && result.consumed == 18);
+    check(camera.capture().value().sequence == 18);
 
     camera.counts.assign(31, 3);
     camera.start();
@@ -40,6 +48,11 @@ int main() {
     camera.start();
     result = warmUpDepth(camera);
     check(result.ready && result.consumed == 30);
+
+    camera.counts.assign(14, 4);
+    camera.start();
+    result = warmUpDepth(camera);
+    check(!result.ready && result.consumed == 14);
 
     camera.counts = {4, 4};
     camera.start();
