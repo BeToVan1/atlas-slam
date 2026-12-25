@@ -227,7 +227,13 @@ int main(int argc, char** argv) try {
         return 0;
     }
     if (mode == "--record" || mode == "--play" || mode == "--oak-record") {
-        if (argc != 3) throw std::runtime_error("Usage: atlas " + mode + " FILE");
+        if (mode == "--oak-record") {
+            if (argc != 3 && !(argc == 5 && std::string(argv[3]) == "--subpixel" &&
+                               (std::string(argv[4]) == "off" || std::string(argv[4]) == "3")))
+                throw std::runtime_error("Usage: atlas --oak-record FILE [--subpixel off|3]");
+        } else if (argc != 3) {
+            throw std::runtime_error("Usage: atlas " + mode + " FILE");
+        }
         if (mode == "--play") {
             PlaybackCamera playback(argv[2]);
             playback.start();
@@ -237,7 +243,10 @@ int main(int argc, char** argv) try {
         std::unique_ptr<Camera> source;
         if (mode == "--oak-record") {
 #ifdef ATLAS_WITH_DEPTHAI
-            source = makeOakCamera();
+            auto subpixel = SubpixelMode::Preset;
+            if (argc == 5)
+                subpixel = std::string(argv[4]) == "off" ? SubpixelMode::Off : SubpixelMode::ThreeBits;
+            source = makeOakCamera(subpixel);
 #else
             throw std::runtime_error("Rebuild with -DATLAS_WITH_DEPTHAI=ON for OAK recording.");
 #endif

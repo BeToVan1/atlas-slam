@@ -4,6 +4,20 @@
 #include <stdexcept>
 
 int main() try {
+    dai::StereoDepthConfig config;
+    config.setSubpixel(true);
+    config.setSubpixelFractionalBits(5);
+    const auto median = config.getMedianFilter();
+    configureSubpixel(config, SubpixelMode::Preset);
+    if (!config.getSubpixel() || config.getSubpixelFractionalBits() != 5)
+        throw std::runtime_error("Preset was overwritten.");
+    configureSubpixel(config, SubpixelMode::Off);
+    if (config.getSubpixel()) throw std::runtime_error("Subpixel still enabled.");
+    configureSubpixel(config, SubpixelMode::ThreeBits);
+    if (!config.getSubpixel() || config.getSubpixelFractionalBits() != 3 ||
+        config.getMedianFilter() != median)
+        throw std::runtime_error("Unexpected stereo settings.");
+
     auto camera = makeOakCamera();
     camera->stop();
     camera->stop();

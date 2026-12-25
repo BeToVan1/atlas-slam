@@ -31,11 +31,20 @@ DepthFrame convertOakFrame(dai::ImgFrame& image) {
     return frame;
 }
 
+void configureSubpixel(dai::StereoDepthConfig& config, SubpixelMode mode) {
+    if (mode == SubpixelMode::Preset) return;
+    config.setSubpixel(mode == SubpixelMode::ThreeBits);
+    if (mode == SubpixelMode::ThreeBits) config.setSubpixelFractionalBits(3);
+}
+
 namespace {
 class OakCamera final : public Camera {
+    const SubpixelMode mode;
     std::unique_ptr<dai::Pipeline> pipeline;
     std::shared_ptr<dai::MessageQueue> depth;
 public:
+    explicit OakCamera(SubpixelMode mode) : mode(mode) {}
+
     void start() override {
         stop();
         if (dai::Device::getAllAvailableDevices().empty())
@@ -45,6 +54,13 @@ public:
         auto stereo = next->create<dai::node::StereoDepth>()->build(true);
         stereo->initialConfig->setDepthUnit(dai::DepthUnit::MILLIMETER);
         stereo->setLeftRightCheck(true);
+        auto& config = *stereo->initialConfig;
+        configureSubpixel(config, mode);
+        std::cerr << "OAK subpixel configuration: ";
+        if (config.getSubpixel())
+            std::cerr << config.getSubpixelFractionalBits() << " fractional bits\n";
+        else
+            std::cerr << "off\n";
         auto output = stereo->depth.createOutputQueue(1, false);
         next->start();
         pipeline = std::move(next);
@@ -76,6 +92,6 @@ public:
 };
 }
 
-std::unique_ptr<Camera> makeOakCamera() {
-    return std::make_unique<OakCamera>();
+std::unique_ptr<Camera> makeOakCamera(SubpixelMode mode) {
+    return std::make_unique<OakCamera>(mode);
 }
