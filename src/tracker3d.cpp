@@ -21,27 +21,27 @@ Tracker3D::Tracker3D(double icpVoxelMeters, YawMode mode, ReferenceMode referenc
         throw std::invalid_argument("Invalid ICP voxel width");
 }
 
-Estimate Tracker3D::reject() {
+Estimate Tracker3D::reject(std::string_view reason) {
     // Keep the last trusted reference and pose. Drop stale velocity.
     motion.setIdentity();
     haveMotion = false;
     assistedSteps = 0;
-    if (fullScan.IsEmpty()) return {pose, 0, 0, TrackingState::Waiting};
+    if (fullScan.IsEmpty()) return {pose, 0, 0, TrackingState::Waiting, reason};
     ++misses;
-    if (misses >= maxMisses) return {pose, 0, 0, TrackingState::RestartRequired};
-    return {pose, 0, 0, misses == 1 ? TrackingState::Uncertain : TrackingState::Lost};
+    if (misses >= maxMisses) return {pose, 0, 0, TrackingState::RestartRequired, reason};
+    return {pose, 0, 0, misses == 1 ? TrackingState::Uncertain : TrackingState::Lost, reason};
 }
 
 Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYawRadians) {
-    if (misses >= maxMisses) return {pose, 0, 0, TrackingState::RestartRequired};
+    if (misses >= maxMisses) return {pose, 0, 0, TrackingState::RestartRequired, "restart_required"};
     const bool recovering = misses > 0;
     Cloud full = localCloud(frame);
     // Sensor coverage must be checked before merging valid points.
     if (full.points_.size() < 100 || full.points_.size() < .4 * frame.meters.size())
-        return reject();
+        return reject("depth_coverage");
     auto reduced = voxelMeters > 0 ? full.VoxelDownSample(voxelMeters) : nullptr;
     Cloud& current = reduced ? *reduced : full;
-    if (current.points_.size() < 100) return reject();
+    if (current.points_.size() < 100) return reject("too_few_voxel_points");
 
     const Cloud& previous = reference();
     const bool keyframes = referenceMode == ReferenceMode::Keyframe;
@@ -62,7 +62,7 @@ Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYa
         Eigen::Matrix3d support = Eigen::Matrix3d::Zero();
         for (const auto& n : current.normals_) support += n * n.transpose();
         Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> axes(support / current.normals_.size());
-        if (axes.info() != Eigen::Success || axes.eigenvalues()[0] < .01) return reject();
+        if (axes.info() != Eigen::Success || axes.eigenvalues()[0] < .01) return reject("initial_geometry");
         keepScan(true);
         return {pose, 1, 0};
     }
@@ -85,11 +85,11 @@ Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYa
         return reg::RegistrationICP(current, previous, distance, seed, plane);
     };
     const auto coarse = align(.35, initial.matrix());
-    if (!coarse.transformation_.allFinite()) return reject();
+    if (!coarse.transformation_.allFinite()) return reject("invalid_coarse_fit");
     auto fine = align(.10, coarse.transformation_);
     if (!fine.transformation_.allFinite() || fine.correspondence_set_.empty() || fine.fitness_ < (recovering ? .60 : .45) ||
         !std::isfinite(fine.inlier_rmse_) || fine.inlier_rmse_ > .075)
-        return reject();
+        return reject("fine_fit");
 
     // ICP maps current points into the reference camera's coordinate system.
     // Point-to-plane distances barely change for motion parallel to every
@@ -102,16 +102,16 @@ Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYa
     Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> axes(support / fine.correspondence_set_.size());
     Pose3D step(fine.transformation_);
     if (axes.info() != Eigen::Success || axes.eigenvalues()[1] < .01)
-        return reject();
+        return reject("weak_geometry");
     const bool assisted = axes.eigenvalues()[0] < .01;
     if (assisted) {
         if (!haveMotion || assistedSteps >= 2)
-            return reject();
+            return reject("motion_support");
         const Eigen::Vector3d weak = axes.eigenvectors().col(0);
         step.translation() += weak * weak.dot(predicted.translation() - step.translation());
         fine = reg::EvaluateRegistration(current, previous, .10, step.matrix());
         if (fine.fitness_ < .45 || !std::isfinite(fine.inlier_rmse_) || fine.inlier_rmse_ > .075)
-            return reject();
+            return reject("assisted_fit");
     }
     // ICP gives current-to-reference. Only the change since the last accepted
     // frame should be used as velocity or for the recovery distance check.
@@ -121,9 +121,9 @@ Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYa
     if (recovering) {
         if (increment.translation().norm() > .65 ||
             Eigen::AngleAxisd(increment.linear()).angle() > 32 * std::acos(-1.) / 180.)
-            return reject();
+            return reject("recovery_motion");
         const auto reverse = reg::EvaluateRegistration(previous, current, .10, step.inverse().matrix());
-        if (reverse.fitness_ < .60) return reject();
+        if (reverse.fitness_ < .60) return reject("reverse_overlap");
     }
     misses = 0;
     assistedSteps = assisted ? assistedSteps + 1 : 0;

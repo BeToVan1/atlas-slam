@@ -136,6 +136,9 @@ int main() try {
     if (std::abs(columns[2] - .98 * turnRad) > 1e-5 || columns[6] != 1 ||
         std::abs(columns[7] - turnRad) > .01) return 21;
 
+    std::string coverage;
+    if (!std::getline(last, coverage, ',') || std::stod(coverage) < .4 || std::stod(coverage) > 1)
+        return 44;
     // The simulated turn exceeds the yaw threshold for the accepted trackers.
     if (columns[31] || columns[32] || columns[42] || columns[33] != 1 ||
         std::abs(columns[34] - .98 * turnRad) > 1e-5 || columns[44] != 1) return 35;
@@ -232,6 +235,11 @@ int main() try {
     if (!rotating.update(render(level * cameraPose({0,0,0}, 28,0,0), 8)).accepted() ||
         rotating.referenceSequence() != 8) return 43;
 
+    std::ostringstream diagnostics;
+    atlas::compareTurn({{5.01, blank}, {5.11, render(start, 1)}}, gyro, rates, diagnostics);
+    if (diagnostics.str().find(",0,depth_coverage,depth_coverage,depth_coverage,depth_coverage\n")
+        == std::string::npos) return 45;
+
     // Densify a room image so the reduced scan falls below 40% of the pixels.
     const auto room = render(start, 0);
     DepthFrame dense{0, 256, 192, {160,160,129.5,97.5}, {}};
@@ -255,7 +263,8 @@ int main() try {
     if (recovery.update(blank).state != State::Waiting) return 2;
     auto wall = blank;
     std::fill(wall.meters.begin(), wall.meters.end(), 2.);
-    if (recovery.update(wall).state != State::Waiting) return 3;
+    const auto flat = recovery.update(wall);
+    if (flat.state != State::Waiting || flat.rejection != "initial_geometry") return 3;
     if (!recovery.update(render(start, 1)).accepted()) return 4;
     const auto trusted = recovery.update(render(start * cameraPose({.03,0,0}, 1,0,0), 2));
     if (!trusted.accepted()) return 5;

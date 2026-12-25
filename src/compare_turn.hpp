@@ -2,7 +2,9 @@
 #include "frame_turn.hpp"
 #include "tracker3d.hpp"
 #include "stillness.hpp"
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <optional>
 #include <ostream>
 
@@ -47,7 +49,8 @@ inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<S
             out << ',' << tracker << '_' << field << "_m";
     out << ",plain_likely_still,guided_likely_still,fixed_likely_still,"
            "keyframe_ok,keyframe_yaw_rad,keyframe_distance_m,keyframe_x_m,keyframe_y_m,keyframe_z_m,"
-           "keyframe_dx_m,keyframe_dy_m,keyframe_dz_m,keyframe_likely_still,keyframe_overlap,keyframe_next_ref\n";
+           "keyframe_dx_m,keyframe_dy_m,keyframe_dz_m,keyframe_likely_still,keyframe_overlap,keyframe_next_ref,"
+           "depth_valid_fraction,plain_rejection,guided_rejection,fixed_rejection,keyframe_rejection\n";
     StillnessWindow keyWindow;
     std::optional<Eigen::Vector3d> keyPrevious;
     std::array<StillnessWindow, 3> windows;
@@ -88,7 +91,12 @@ inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<S
         if (still.has_value()) out << *still;
         out << ',' << keyed.overlap << ',';
         if (auto id = keyframe.referenceSequence()) out << *id;
-        out << '\n';
+        const auto& depths = scan.frame.meters;
+        const auto valid = std::count_if(depths.begin(), depths.end(),
+            [](double z) { return z > 0 && std::isfinite(z); });
+        out << ',' << static_cast<double>(valid) / depths.size();
+        for (const auto& estimate : estimates) out << ',' << estimate.rejection;
+        out << ',' << keyed.rejection << '\n';
     }
 }
 }

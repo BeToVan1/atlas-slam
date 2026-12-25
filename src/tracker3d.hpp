@@ -1,6 +1,7 @@
 #pragma once
 #include "geometry3d.hpp"
 #include <memory>
+#include <string_view>
 
 namespace atlas {
 // Numeric values are part of the ATV2 viewer protocol and trajectory CSV.
@@ -14,6 +15,7 @@ struct Estimate {
     double overlap;
     double rmse;  // Distance between matched points in meters.
     TrackingState state = TrackingState::Tracking;
+    std::string_view rejection{};  // Empty on success. Reasons are static literals.
     bool accepted() const {
         return state == TrackingState::Tracking || state == TrackingState::Assisted ||
                state == TrackingState::Recovered;
@@ -36,7 +38,7 @@ public:
     std::size_t trackingPoints() const { return reference().points_.size(); }
 
 private:
-    Estimate reject();
+    Estimate reject(std::string_view reason);
     int misses = 0;
     double voxelMeters;
     YawMode yawMode;
