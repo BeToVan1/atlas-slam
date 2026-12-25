@@ -6,6 +6,7 @@
 #include <cmath>
 #include <memory>
 #include <utility>
+#include <stdexcept>
 
 namespace atlas {
 namespace reg = open3d::pipelines::registration;
@@ -13,12 +14,17 @@ namespace reg = open3d::pipelines::registration;
 // Local ICP cannot tell similar rooms apart after a prolonged interruption.
 constexpr int maxMisses = 5;
 
+Tracker3D::Tracker3D(double icpVoxelMeters) : voxelMeters(icpVoxelMeters) {
+    if (!std::isfinite(voxelMeters) || voxelMeters < 0)
+        throw std::invalid_argument("Invalid ICP voxel width");
+}
+
 Estimate Tracker3D::reject() {
     // Keep the last trusted reference and pose. Drop stale velocity.
     motion.setIdentity();
     haveMotion = false;
     assistedSteps = 0;
-    if (previous.IsEmpty()) return {pose, 0, 0, TrackingState::Waiting};
+    if (fullScan.IsEmpty()) return {pose, 0, 0, TrackingState::Waiting};
     ++misses;
     if (misses >= maxMisses) return {pose, 0, 0, TrackingState::RestartRequired};
     return {pose, 0, 0, misses == 1 ? TrackingState::Uncertain : TrackingState::Lost};
@@ -27,9 +33,20 @@ Estimate Tracker3D::reject() {
 Estimate Tracker3D::update(const DepthFrame& frame) {
     if (misses >= maxMisses) return {pose, 0, 0, TrackingState::RestartRequired};
     const bool recovering = misses > 0;
-    Cloud current = localCloud(frame);
-    if (current.points_.size() < 100 || current.points_.size() < .4 * frame.meters.size())
+    Cloud full = localCloud(frame);
+    // Sensor coverage must be checked before merging valid points.
+    if (full.points_.size() < 100 || full.points_.size() < .4 * frame.meters.size())
         return reject();
+    auto reduced = voxelMeters > 0 ? full.VoxelDownSample(voxelMeters) : nullptr;
+    Cloud& current = reduced ? *reduced : full;
+    if (current.points_.size() < 100) return reject();
+
+    const Cloud& previous = reference();
+    // Only replace the map input and the ICP reference together on acceptance.
+    auto keepScan = [&] {
+        fullScan = std::move(full);
+        reducedScan = std::move(reduced);
+    };
     current.EstimateNormals(open3d::geometry::KDTreeSearchParamKNN(12));
     if (previous.IsEmpty()) {
         // A single wall cannot establish a useful reference for point-to-plane ICP.
@@ -37,7 +54,7 @@ Estimate Tracker3D::update(const DepthFrame& frame) {
         for (const auto& n : current.normals_) support += n * n.transpose();
         Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> axes(support / current.normals_.size());
         if (axes.info() != Eigen::Success || axes.eigenvalues()[0] < .01) return reject();
-        previous = std::move(current);
+        keepScan();
         return {pose, 1, 0};
     }
 
@@ -89,7 +106,7 @@ Estimate Tracker3D::update(const DepthFrame& frame) {
     haveMotion = !recovering;
     motion = recovering ? Pose3D::Identity() : step;
     pose = pose * step;
-    previous = std::move(current);
+    keepScan();
     const auto state = recovering ? TrackingState::Recovered :
                        assisted ? TrackingState::Assisted : TrackingState::Tracking;
     return {pose, fine.fitness_, fine.inlier_rmse_, state};

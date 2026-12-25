@@ -77,6 +77,25 @@ int main() try {
     mixed.report("Six-axis walk", .04, .8);
 
     DepthFrame blank{0,64,48,{40,40,32,24},std::vector<double>(3072, 0)};
+    // Densify a room image so the reduced scan falls below 40% of the pixels.
+    const auto room = render(start, 0);
+    DepthFrame dense{0, 256, 192, {160,160,129.5,97.5}, {}};
+    for (int y = 0; y < dense.height; ++y)
+        for (int x = 0; x < dense.width; ++x)
+            dense.meters.push_back(room.meters[(y / 4) * room.width + x / 4]);
+    atlas::Tracker3D reduced(.10);
+    const auto fullSize = atlas::localCloud(dense).points_.size();
+    if (!reduced.update(dense).accepted() || reduced.lastScan().points_.size() != fullSize ||
+        reduced.trackingPoints() >= .4 * dense.meters.size()) return 12;
+    const auto referenceSize = reduced.trackingPoints();
+    if (!reduced.update(dense).accepted() || reduced.lastScan().points_.size() != fullSize) return 13;
+    auto sparse = dense;
+    std::fill(sparse.meters.begin() + 15000, sparse.meters.end(), 0.);
+    if (reduced.update(sparse).accepted() || reduced.lastScan().points_.size() != fullSize ||
+        reduced.trackingPoints() != referenceSize) return 14;
+    if (reduced.update(dense).state != State::Recovered) return 15;
+    if (atlas::Tracker3D(100).update(dense).accepted()) return 16;
+
     atlas::Tracker3D recovery;
     if (recovery.update(blank).state != State::Waiting) return 2;
     auto wall = blank;

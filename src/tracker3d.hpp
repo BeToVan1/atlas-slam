@@ -1,5 +1,6 @@
 #pragma once
 #include "geometry3d.hpp"
+#include <memory>
 
 namespace atlas {
 // Numeric values are part of the ATV2 viewer protocol and trajectory CSV.
@@ -21,14 +22,20 @@ struct Estimate {
 
 class Tracker3D {
 public:
+    // Zero keeps the original full-resolution ICP path.
+    explicit Tracker3D(double icpVoxelMeters = 0);
     Estimate update(const DepthFrame& frame);
     // Borrow the last accepted local scan until the next update.
-    const Cloud& lastScan() const { return previous; }
+    const Cloud& lastScan() const { return fullScan; }
+    std::size_t trackingPoints() const { return reference().points_.size(); }
 
 private:
     Estimate reject();
     int misses = 0;
-    Cloud previous;
+    double voxelMeters;
+    Cloud fullScan;
+    std::shared_ptr<Cloud> reducedScan;
+    const Cloud& reference() const { return reducedScan ? *reducedScan : fullScan; }
     bool haveMotion = false;
     int assistedSteps = 0;
     Pose3D pose = Pose3D::Identity();

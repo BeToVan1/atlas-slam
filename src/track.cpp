@@ -9,6 +9,7 @@
 #endif
 #include <cstdio>
 #include <chrono>
+#include <cmath>
 #include <string>
 #include <vector>
 #include <iomanip>
@@ -46,14 +47,20 @@ void sendFrame(std::uint64_t sequence, const atlas::Estimate& result, const atla
 
 int main(int argc, char** argv) try {
     bool viewer = false, customWidth = false, timing = false;
-    double width = 0.10;
+    double width = 0.10, icpVoxel = 0;
     std::string input, output;
-    const char* usage = "Usage: atlas_track [--timing] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
+    const char* usage = "Usage: atlas_track [--timing] [--icp-voxel meters] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--viewer") viewer = true;
         else if (arg == "--timing") timing = true;
-        else if (arg == "--export" && i + 1 < argc && output.empty()) {
+        else if (arg == "--icp-voxel" && i + 1 < argc && icpVoxel == 0) {
+            const std::string value = argv[++i];
+            std::size_t used;
+            icpVoxel = std::stod(value, &used);
+            if (used != value.size() || !std::isfinite(icpVoxel) || icpVoxel <= 0)
+                throw std::invalid_argument(usage);
+        } else if (arg == "--export" && i + 1 < argc && output.empty()) {
             output = argv[++i];
             if (std::filesystem::path(output).extension() != ".ply") throw std::invalid_argument(usage);
             if (std::filesystem::exists(output)) throw std::runtime_error("Output already exists: " + output);
@@ -77,20 +84,25 @@ int main(int argc, char** argv) try {
     if (!input.empty()) camera = std::make_unique<PlaybackCamera>(input);
     else camera = std::make_unique<SimulatedCamera>();
 
-    atlas::Tracker3D tracker;
+    atlas::Tracker3D tracker(icpVoxel);
     camera->start();
     if (!viewer && !map) std::cout << std::setprecision(12) << "frame,x,y,z,qx,qy,qz,qw,overlap,rmse_m,assisted,state\n";
     int count = 0;
     using Clock = std::chrono::steady_clock;
     double totalMs = 0;
     int accepted = 0;
+    std::size_t fullPoints = 0, trackingPoints = 0;
     bool anchored = false;
     while (auto frame = camera->capture()) {
         const auto start = timing ? Clock::now() : Clock::time_point{};
         const auto result = tracker.update(*frame);
         if (timing) {
             totalMs += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-            if (result.accepted()) ++accepted;
+            if (result.accepted()) {
+                ++accepted;
+                fullPoints += tracker.lastScan().points_.size();
+                trackingPoints += tracker.trackingPoints();
+            }
         }
         ++count;
         if (map) map->integrate(result, tracker.lastScan());
@@ -114,6 +126,8 @@ int main(int argc, char** argv) try {
     if (timing) {
         std::cerr << "Tracker updates=" << count << " accepted=" << accepted
                   << " mean_ms=" << totalMs / count;
+        if (accepted) std::cerr << " mean_scan_points=" << double(fullPoints) / accepted
+                                << " mean_icp_points=" << double(trackingPoints) / accepted;
         if (totalMs > 0) std::cerr << " updates_per_second=" << 1000.0 * count / totalMs;
         std::cerr << '\n';
     }
