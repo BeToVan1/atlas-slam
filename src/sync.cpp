@@ -6,11 +6,14 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <string>
 #include <thread>
 
 using namespace std::chrono;
 
-int main() try {
+int main(int argc, char** argv) try {
+    const bool turn = argc == 2 && std::string(argv[1]) == "--turn";
+    if (argc != 1 && !turn) throw std::invalid_argument("Usage: atlas_sync [--turn]");
     if (dai::Device::getAllAvailableDevices().empty())
         throw std::runtime_error("No available OAK. Close other camera programs and check USB.");
 
@@ -45,9 +48,13 @@ int main() try {
     log << "sensor,sequence,device_seconds,x_rad_s,y_rad_s,z_rad_s\n" << std::fixed << std::setprecision(9);
     std::vector<atlas::SensorStamp> depth, gyro;
     pipeline.start();
-    std::cout << "Capturing depth timestamps and gyro rates for 12 seconds..." << std::endl;
-    const auto deadline = steady_clock::now() + seconds(12);
-    while (steady_clock::now() < deadline) {
+    std::cout << (turn ? "20-second turn test. Hold still until the TURN RIGHT prompt."
+                       : "Capturing depth timestamps and gyro rates for 12 seconds...") << std::endl;
+    // Match replay calibration to the first gyro sample. Host time limits a stalled capture.
+    const auto deadline = steady_clock::now() + seconds(turn ? 30 : 12);
+    int nextCue = 0;
+    double elapsed = 0;
+    while (steady_clock::now() < deadline && (!turn || elapsed < 20)) {
         // Drain each queue independently. USB delivery order is not measurement order.
         for (const auto& frame : depthQueue->tryGetAll<dai::ImgFrame>()) {
             const double t = duration<double>(frame->getTimestampDevice().time_since_epoch()).count();
@@ -59,6 +66,13 @@ int main() try {
                 const auto& g = packet.gyroscope;
                 const double t = duration<double>(g.getTimestampDevice().time_since_epoch()).count();
                 gyro.push_back({g.sequence, t});
+                elapsed = t - gyro.front().seconds;
+                if (turn && elapsed >= nextCue && elapsed < 20) {
+                    const char* cue = elapsed < 5 ? "HOLD STILL" :
+                                      elapsed < 15 ? "TURN RIGHT 90 degrees total" : "HOLD STILL";
+                    std::cout << int(elapsed) << " s  " << cue << std::endl;
+                    nextCue = int(elapsed) + 1;
+                }
                 log << "gyro," << g.sequence << ',' << t << ',' << g.x << ',' << g.y << ',' << g.z << '\n';
             }
         }
@@ -67,6 +81,7 @@ int main() try {
     log.close();
     std::cout << "Saved " << depth.size() << " depth timestamps and " << gyro.size()
               << " gyro samples to " << path << std::endl;
+    if (turn && elapsed < 20) throw std::runtime_error("Gyro stopped before 20 seconds.");
     const auto report = atlas::checkTiming(depth, gyro);
     std::cout << std::fixed << std::setprecision(2);
     auto print = [](const char* name, const atlas::StreamStats& s) {
