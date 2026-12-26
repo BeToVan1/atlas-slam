@@ -119,6 +119,8 @@ class Scene(QWidget):
     def __init__(self, kinect=False):
         super().__init__()
         self.kinect = kinect
+        self.show_camera = True
+        self.focus_xy = (0, 0)
         self.focus_depth = 2.7 if kinect else 1.25
         self.frames = []
         self.index = 0
@@ -162,7 +164,7 @@ class Scene(QWidget):
         c, d = np.cos(self.tilt), np.sin(self.tilt)
         # Orthographic view. Center the simulated room relative to the first pose.
         matrix = scale * np.array([[a, b*d], [0, -c], [b, -a*d]])
-        origin = [width/2 + self.pan.x(), height/2 + self.pan.y()] - np.array([0, 0, self.focus_depth]) @ matrix
+        origin = [width/2 + self.pan.x(), height/2 + self.pan.y()] - np.array([*self.focus_xy, self.focus_depth]) @ matrix
 
         def project(x, y, z):
             return QPointF(*([x, y, z] @ matrix + origin))
@@ -173,21 +175,9 @@ class Scene(QWidget):
             pen.drawLine(project(-4, -1.35, i+1), project(4, -1.35, i+1))
 
         visible = self.frames[:self.index+1]
-        for i, (_, _, cloud, _) in enumerate(visible):
-            if not len(cloud):
-                continue
-            latest = i == self.index
-            if self.solo and not latest:
-                continue
-            xy = np.rint(cloud @ matrix + origin).astype(np.int32)
-            # Fade the floor and ceiling so interior surfaces remain visible.
-            interior = np.abs(cloud[:, 1]) < 1.32
-            for mask, color, size in [(~interior, "#7435516c", 1), (interior, "#995785ac", 2)]:
-                points = QPolygon()
-                points.setPoints(xy[mask].ravel().tolist())
-                pen.setPen(QPen(QColor("#65efdc" if latest else color), size))
-                pen.drawPoints(points)
-
+        self.draw_clouds(pen, visible, matrix, origin)
+        if not self.show_camera:
+            return
         pen.setRenderHint(QPainter.Antialiasing)
         path = [project(*frame.pose[:, 3]) for frame in visible]
         pen.setPen(QPen(QColor("#ffb55c"), 3))
@@ -207,6 +197,22 @@ class Scene(QWidget):
         pen.drawLine(project(*tip), project(*(tip + .25*pose[:, 1])))
         pen.setBrush(QColor("#08121e"))
         pen.drawEllipse(path[-1], 6, 6)
+
+    def draw_clouds(self, pen, visible, matrix, origin):
+        for i, (_, _, cloud, _) in enumerate(visible):
+            if not len(cloud):
+                continue
+            latest = i == self.index
+            if self.solo and not latest:
+                continue
+            xy = np.rint(cloud @ matrix + origin).astype(np.int32)
+            # Fade the floor and ceiling so interior surfaces remain visible.
+            interior = np.abs(cloud[:, 1]) < 1.32
+            for mask, color, size in [(~interior, "#7435516c", 1), (interior, "#995785ac", 2)]:
+                points = QPolygon()
+                points.setPoints(xy[mask].ravel().tolist())
+                pen.setPen(QPen(QColor("#65efdc" if latest else color), size))
+                pen.drawPoints(points)
 
 
 class Viewer(QWidget):

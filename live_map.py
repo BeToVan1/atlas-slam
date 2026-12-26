@@ -1,4 +1,4 @@
-"""Run python live_map.py for OAK capture or pass a recording for a dry run."""
+"""Run python live_map.py for OAK capture or pass a .atlas recording or saved .ply map."""
 import argparse
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -11,9 +11,12 @@ from time import monotonic
 
 import numpy as np
 from PyQt5.QtCore import Qt, QTimer
-from PyQt5.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton
+from PyQt5.QtGui import QImage
+from PyQt5.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
+                             QLabel, QPushButton, QSlider, QComboBox, QCheckBox)
 
-from live_view import Scene, read_frames
+from live_view import Scene, DisplayFrame, read_frames
+from map_layers import height_colors, load_snapshot, neighbor_counts, select_points
 
 TRACKER = Path(__file__).parent / "build/live/Release/atlas_track.exe"
 
@@ -29,8 +32,10 @@ def read_diagnostics(pipe, messages, status):
             messages.append(line)
 
 
-def stream_map(recording, stop, updates, max_depth=None, min_frames=1, subpixel=None, status=None):
+def stream_map(recording, stop, updates, max_depth=None, min_frames=1, subpixel=None, status=None, icp_cm=4):
     command = [TRACKER, "--live", "--viewer"]
+    if icp_cm != 4:
+        command.extend(["--icp-voxel", str(icp_cm / 100)])
     if subpixel is not None:
         if recording or subpixel not in ("off", "3"):
             raise ValueError("Subpixel mode requires live OAK capture and off or 3")
@@ -84,13 +89,48 @@ def save_snapshot(cloud, path):
         out.write(cloud.astype("<f8", copy=False).tobytes())
 
 
-class LiveMap(QWidget):
-    def __init__(self, recording=None, max_depth=None, min_frames=1, subpixel=None):
+class MapScene(Scene):
+    """Cache the filtered XYZ data across mouse moves and redraws."""
+    def __init__(self):
         super().__init__()
-        self.setWindowTitle("ATLAS  /  Live mapping")
+        self.points = np.empty((0, 3))
+        self.colors = None
+
+    def draw_clouds(self, pen, visible, matrix, origin):
+        if not len(self.points):
+            return
+        width, height = self.width(), self.height()
+        xy = np.rint(self.points @ matrix + origin).astype(np.int32)
+        x, y = xy.T
+        inside = (x >= 0) & (x < width - 1) & (y >= 0) & (y < height - 1)
+        indices = np.flatnonzero(inside)
+        pixels = np.zeros((height, width), dtype=np.uint32)
+        if self.colors is not None:
+            # Sort once, then use a depth buffer to keep the nearest 2x2 point.
+            depth = self.points @ np.cross(matrix[:, 0], matrix[:, 1])
+            indices = indices[np.argsort(depth[indices])]
+            rank = np.arange(1, len(indices) + 1, dtype=np.uint32)
+        else:
+            rank = 0xff65efdc
+        x, y = x[indices], y[indices]
+        for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1)):
+            np.maximum.at(pixels, (y + dy, x + dx), rank)
+        if self.colors is not None:
+            pixels = np.r_[np.uint32(0), self.colors[indices]][pixels]
+        pen.drawImage(0, 0, QImage(pixels.data, width, height, width * 4, QImage.Format_ARGB32))
+
+
+class LiveMap(QWidget):
+    def __init__(self, recording=None, max_depth=None, min_frames=1, subpixel=None, icp_cm=4):
+        super().__init__()
+        self.snapshot = bool(recording and Path(recording).suffix.lower() == ".ply")
+        self.setWindowTitle("ATLAS  /  " + (Path(recording).name if self.snapshot else "Live mapping"))
+        self.cloud = np.empty((0, 3))
+        self.neighbors = None
         self.resize(1120, 760)
         self.setStyleSheet("""
             QWidget {background:#101f30;color:#dae9f5;font:14px 'Segoe UI'}
+            QComboBox {background:#203750;padding:5px 8px;border:1px solid #36526b;border-radius:4px}
             QPushButton {background:#203750;border-radius:5px;padding:7px 14px}
             QPushButton:hover {background:#36526b}
             #save:enabled {background:#65efdc;color:#08121e}
@@ -110,19 +150,56 @@ class LiveMap(QWidget):
             source += f"   |   Depth up to {max_depth:g} m"
         if min_frames > 1:
             source += f"   |   {min_frames}+ frames"
-        header.addWidget(QLabel(f"   /   {source}    ·    4 cm ICP    ·    5 cm map"))
+        title = "Saved map" if self.snapshot else f"{source}    ·    {icp_cm} cm ICP"
+        header.addWidget(QLabel(f"   /   {title}    ·    5 cm map"))
         header.addStretch()
-        self.scene = Scene()
-        self.scene.focus_depth = 3.0
+        self.scene = MapScene()
+        self.scene.show_camera = not self.snapshot
         for label, top in [("Top view", True), ("Reset view", False)]:
             button = QPushButton(label)
             button.clicked.connect(lambda _, t=top: self.scene.reset(t))
             header.addWidget(button)
-        self.save = QPushButton("Save PLY")
+        self.save = QPushButton("Save full PLY")
         self.save.setObjectName("save")
         self.save.setEnabled(False)
         self.save.clicked.connect(self.save_map)
         header.addWidget(self.save)
+        self.save.setVisible(not self.snapshot)
+        tools = QHBoxLayout()
+        layout.addLayout(tools)
+        self.color = QCheckBox("Height color")
+        self.color.setChecked(True)
+        tools.addWidget(self.color)
+        self.legend = QLabel('<span style="color:#749cff">Low</span> · '
+                             '<span style="color:#46e8c4">Y = 0</span> · '
+                             '<span style="color:#ff9073">High</span>')
+        tools.addWidget(self.legend)
+        tools.addSpacing(12)
+        self.slice = QComboBox()
+        for label, value in [("All heights", None), ("5 cm slice", .05),
+                             ("20 cm slice", .2), ("50 cm slice", .5)]:
+            self.slice.addItem(label, value)
+        tools.addWidget(self.slice)
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setRange(-250, 250)
+        self.slider.setToolTip("Slice center relative to the starting camera height")
+        self.slider.setSingleStep(5)
+        self.slider.setEnabled(False)
+        tools.addWidget(self.slider, 1)
+        self.height_label = QLabel("Y +0.00 m")
+        tools.addWidget(self.height_label)
+        tools.addSpacing(10)
+        self.filter = QComboBox()
+        for label, count in [("All points", 0), ("3+ neighbors", 3), ("6+ neighbors", 6), ("8+ neighbors", 8)]:
+            self.filter.addItem(label, count)
+        self.filter.setToolTip("Show voxels with this many occupied neighbors in the surrounding 26 cells.")
+        tools.addWidget(self.filter)
+        self.visible_count = QLabel()
+        tools.addWidget(self.visible_count)
+        self.slider.valueChanged.connect(self.refresh)
+        self.slice.currentIndexChanged.connect(self.refresh)
+        self.filter.currentIndexChanged.connect(self.refresh)
+        self.color.toggled.connect(self.refresh)
         layout.addWidget(self.scene, 1)
         self.stats = QLabel("Loading recording…" if recording else "Keep the camera supported and still while ATLAS connects and calibrates…")
         self.stats.setTextFormat(Qt.PlainText)
@@ -136,11 +213,44 @@ class LiveMap(QWidget):
         self.stop = Event()
         self.updates = deque(maxlen=1)
         self.status = deque(maxlen=1)
-        self.worker = ThreadPoolExecutor(max_workers=1)
-        self.task = self.worker.submit(stream_map, recording, self.stop, self.updates, max_depth, min_frames, subpixel, self.status)
         self.timer = QTimer(self)
+        self.worker = None
+        if self.snapshot:
+            points = load_snapshot(recording)
+            self.scene.frames = [DisplayFrame(0, np.eye(3, 4), points, "Saved map")]
+            center = (points.min(axis=0) + points.max(axis=0)) / 2
+            self.scene.focus_xy = center[:2]
+            self.scene.focus_depth = center[2]
+            self.slider.setRange(int(np.floor(points[:, 1].min() * 100)), int(np.ceil(points[:, 1].max() * 100)))
+            self.set_cloud(points)
+            self.stats.setText(f"{len(points):,} stored voxels    |    Height relative to the first camera pose    |    View changes leave the original file intact")
+            return
+        self.worker = ThreadPoolExecutor(max_workers=1)
+        self.task = self.worker.submit(stream_map, recording, self.stop, self.updates, max_depth, min_frames, subpixel, self.status, icp_cm)
         self.timer.timeout.connect(self.advance)
         self.timer.start(16)
+
+    def set_cloud(self, cloud):
+        if self.cloud is cloud:
+            return
+        self.cloud = cloud
+        self.neighbors = None
+        self.refresh()
+
+    def refresh(self):
+        center = self.slider.value() / 100
+        thickness = self.slice.currentData()
+        self.slider.setEnabled(thickness is not None)
+        self.height_label.setText(f"Y {center:+.2f} m" if thickness else "All levels")
+        minimum = self.filter.currentData()
+        if minimum and self.neighbors is None:
+            self.neighbors = neighbor_counts(self.cloud)
+        points = select_points(self.cloud, self.neighbors, minimum, center, thickness)
+        self.scene.points = points
+        self.legend.setVisible(self.color.isChecked())
+        self.scene.colors = height_colors(points[:, 1]) if self.color.isChecked() else None
+        self.visible_count.setText(f"{len(points):,} visible")
+        self.scene.update()
 
     def advance(self):
         # Read completion first so a final packet cannot be missed at EOF.
@@ -157,6 +267,7 @@ class LiveMap(QWidget):
             frames.append(frame)
             del frames[:-300]
             self.scene.index = len(frames) - 1
+            self.set_cloud(frame.cloud)
             self.scene.update()
             self.save.setEnabled(bool(len(frame.cloud)))
             x, y, z = frame.pose[:, 3]
@@ -189,7 +300,8 @@ class LiveMap(QWidget):
     def closeEvent(self, event):
         self.timer.stop()
         self.stop.set()
-        self.worker.shutdown(wait=False)
+        if self.worker is not None:
+            self.worker.shutdown(wait=False)
         super().closeEvent(event)
 
 
@@ -199,16 +311,24 @@ if __name__ == "__main__":
     parser.add_argument("--max-depth", type=float, help="Maximum forward depth added to the map in meters")
     parser.add_argument("--min-frames", type=int, default=1, help="Distinct accepted frames required per voxel")
     parser.add_argument("--subpixel", choices=("off", "3"), help="Live OAK disparity precision in fractional bits")
+    parser.add_argument("--icp-cm", type=int, choices=(4, 6), default=4,
+                        help="Tracking voxel size in cm. The map stays at 5 cm.")
     args = parser.parse_args()
+    snapshot = args.recording and Path(args.recording).suffix.lower() == ".ply"
+    if snapshot and (args.max_depth is not None or args.min_frames != 1 or args.icp_cm != 4):
+        parser.error("Capture and tracker settings do not apply to saved PLY maps.")
     if args.recording and args.subpixel is not None:
         parser.error("--subpixel only applies to live OAK capture")
     if not 1 <= args.min_frames <= 2147483647:
         parser.error("--min-frames must be a positive 32-bit integer")
     if args.max_depth is not None and (not np.isfinite(args.max_depth) or args.max_depth <= 0):
         parser.error("--max-depth must be finite and positive")
-    if not TRACKER.exists():
+    if not snapshot and not TRACKER.exists():
         parser.error("Build atlas_track in build/live with Open3D and DepthAI enabled in Release.")
     app = QApplication([])
-    viewer = LiveMap(args.recording, args.max_depth, args.min_frames, args.subpixel)
+    try:
+        viewer = LiveMap(args.recording, args.max_depth, args.min_frames, args.subpixel, args.icp_cm)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     viewer.show()
     raise SystemExit(app.exec())

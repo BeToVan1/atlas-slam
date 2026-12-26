@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+from map_layers import height_colors, load_snapshot, neighbor_counts, select_points
 from live_map import TRACKER, read_diagnostics, save_snapshot, stream_map
 
 
@@ -30,16 +31,47 @@ class LiveMapTests(unittest.TestCase):
                     stream_map(None, Event(), deque(), subpixel=mode)
                 self.assertEqual(launch.call_args.args[0][-2:], ["--subpixel", mode])
 
+    def test_tracking_resolution(self):
+        with patch("live_map.subprocess.Popen", side_effect=OSError("mock camera")) as launch:
+            with self.assertRaisesRegex(OSError, "mock camera"):
+                stream_map(None, Event(), deque(), icp_cm=6)
+            self.assertEqual(launch.call_args.args[0][-2:], ["--icp-voxel", "0.06"])
+
+    def test_layers(self):
+        # Neighbors above and below the displayed layer still count.
+        cloud = np.array([[.01, .01, 0], [.01, -.01, 0], [.01, .06, 0], [2, .01, 0]])
+        original = cloud.copy()
+        counts = neighbor_counts(cloud)
+        np.testing.assert_array_equal(counts, [2, 1, 1, 0])
+        np.testing.assert_array_equal(select_points(cloud, counts, 2, .025, .05), cloud[:1])
+        np.testing.assert_array_equal(select_points(cloud, counts, 0, 0, None), original)
+        np.testing.assert_array_equal(cloud, original)
+        self.assertEqual(len(set(height_colors(np.array([-1., 0., 1.])))), 3)
+        self.assertFalse(len(neighbor_counts(np.empty((0, 3)))))
+
+    def test_distinct_neighbors(self):
+        block = (np.indices((3, 3, 3)).reshape(3, -1).T - 1) * .05 + .01
+        for far in (1., 500.):
+            points = np.vstack([block, block[0], [far, far, far]])
+            support = neighbor_counts(points)
+            self.assertEqual(support[13], 26)
+            self.assertEqual(support[0], 7)
+            self.assertEqual(support[-1], 0)
+
     def test_snapshot(self):
         points = np.array([[1., -2., 3.], [0., 1., 2.]])
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "scan.ply"
             save_snapshot(points, path)
+            np.testing.assert_array_equal(load_snapshot(path), points)
             header, xyz = path.read_bytes().split(b"end_header\n")
             self.assertIn(b"element vertex 2", header)
             np.testing.assert_array_equal(np.frombuffer(xyz, "<f8").reshape(-1, 3), points)
             with self.assertRaises(FileExistsError):
                 save_snapshot(points, path)
+            path.write_bytes(path.read_bytes()[:-1])
+            with self.assertRaises(ValueError):
+                load_snapshot(path)
 
     @unittest.skipUnless(TRACKER.exists(), "Build the combined live target first")
     def test_map_stream(self):
