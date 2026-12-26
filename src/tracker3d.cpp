@@ -1,10 +1,12 @@
 #include "tracker3d.hpp"
 #include "fixed_yaw.hpp"
+#include <open3d/geometry/KDTreeFlann.h>
 #include <open3d/pipelines/registration/Registration.h>
 #include <open3d/pipelines/registration/RobustKernel.h>
 #include <open3d/pipelines/registration/TransformationEstimation.h>
 #include <Eigen/Eigenvalues>
 #include <cmath>
+#include <chrono>
 #include <memory>
 #include <utility>
 #include <stdexcept>
@@ -35,13 +37,55 @@ Estimate Tracker3D::reject(std::string_view reason) {
     return {pose, 0, 0, misses == 1 ? TrackingState::Uncertain : TrackingState::Lost, reason};
 }
 
+// The reference is fixed throughout both ICP passes. Only the transformed
+// query positions change. Keep one result slot per source point so workers
+// never append to the same vector, then collect matches in source order.
+static reg::RegistrationResult matchPoints(const Cloud& source,
+        const open3d::geometry::KDTreeFlann& index, double distance, const Pose3D& step) {
+    reg::RegistrationResult fit(step.matrix());
+    const int count = static_cast<int>(source.points_.size());
+    std::vector<int> match(count, -1);
+    std::vector<double> squared(count);
+#ifdef _OPENMP
+#pragma omp parallel if(count >= 1000)
+#endif
+    {
+        std::vector<int> ids(1);
+        std::vector<double> distances(1);
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int i = 0; i < count; ++i) {
+            const Eigen::Vector3d query = step * source.points_[i];
+            if (index.SearchHybrid(query, distance, 1, ids, distances) == 1) {
+                match[i] = ids[0];
+                squared[i] = distances[0];
+            }
+        }
+    }
+    double sum = 0;
+    fit.correspondence_set_.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        if (match[i] < 0) continue;
+        fit.correspondence_set_.emplace_back(i, match[i]);
+        sum += squared[i];
+    }
+    const auto hits = fit.correspondence_set_.size();
+    if (hits) {
+        fit.fitness_ = static_cast<double>(hits) / count;
+        fit.inlier_rmse_ = std::sqrt(sum / hits);
+    }
+    return fit;
+}
+
 // With orientation fixed, the derivative of each plane error with respect
 // to translation is just the matched surface normal. Solve for XYZ only.
 static reg::RegistrationResult translationICP(const Cloud& source, const Cloud& target,
+                                               const open3d::geometry::KDTreeFlann& index,
                                                double distance, const Eigen::Matrix4d& seed,
                                                const reg::RobustKernel& kernel) {
     Pose3D step(seed);
-    auto fit = reg::EvaluateRegistration(source, target, distance, seed);
+    auto fit = matchPoints(source, index, distance, step);
     for (int iteration = 0; iteration < 30; ++iteration) {
         if (fit.correspondence_set_.size() < 3) return {};
         Eigen::Matrix3d system = Eigen::Matrix3d::Zero();
@@ -57,7 +101,7 @@ static reg::RegistrationResult translationICP(const Cloud& source, const Cloud& 
         const Eigen::Vector3d delta = system.ldlt().solve(rhs);
         if (!delta.allFinite()) return {};
         step.translation() += delta;
-        auto next = reg::EvaluateRegistration(source, target, distance, step.matrix());
+        auto next = matchPoints(source, index, distance, step);
         if (std::abs(next.fitness_ - fit.fitness_) < 1e-6 &&
             std::abs(next.inlier_rmse_ - fit.inlier_rmse_) < 1e-6) return next;
         fit = std::move(next);
@@ -78,20 +122,34 @@ Estimate Tracker3D::track(const DepthFrame& frame, std::optional<double> gyroYaw
                           const Eigen::Quaterniond* rotation, bool fullRotation) {
     if (misses >= maxMisses) return {pose, 0, 0, TrackingState::RestartRequired, "restart_required"};
     const bool recovering = misses > 0;
+    using Clock = std::chrono::steady_clock;
+    using Ms = std::chrono::duration<double, std::milli>;
+    auto start = Clock::now();
     Cloud full = localCloud(frame);
+    totals.cloudMs += Ms(Clock::now() - start).count();
     // Sensor coverage must be checked before merging valid points.
     if (full.points_.size() < 100 || full.points_.size() < minimumCoverage * frame.meters.size())
         return reject("depth_coverage");
+    start = Clock::now();
     auto reduced = voxelMeters > 0 ? full.VoxelDownSample(voxelMeters) : nullptr;
+    totals.voxelMs += Ms(Clock::now() - start).count();
     Cloud& current = reduced ? *reduced : full;
     if (current.points_.size() < 100) return reject("too_few_voxel_points");
 
     const Cloud& previous = reference();
     const bool keyframes = referenceMode == ReferenceMode::Keyframe;
+    // Only the target needs normals for point-to-plane registration.
+    auto estimateNormals = [&] {
+        const auto begin = Clock::now();
+        current.EstimateNormals(open3d::geometry::KDTreeSearchParamKNN(12));
+        totals.normalsMs += Ms(Clock::now() - begin).count();
+    };
     auto keepScan = [&](bool promote) {
+        if (promote && !current.HasNormals()) estimateNormals();
         // Mapping always needs the latest scan. ICP may keep using an older scan.
         fullScan = std::move(full);
         if (!promote) return;
+        referenceIndex.reset();
         referenceScan = std::move(reduced);
         if (keyframes && !referenceScan) referenceScan = std::make_shared<Cloud>(fullScan);
         referencePose = pose;
@@ -99,8 +157,8 @@ Estimate Tracker3D::track(const DepthFrame& frame, std::optional<double> gyroYaw
         relative.setIdentity();
         yawSinceReference = 0;
     };
-    current.EstimateNormals(open3d::geometry::KDTreeSearchParamKNN(12));
     if (previous.IsEmpty()) {
+        estimateNormals();
         // A single wall cannot establish a useful reference for point-to-plane ICP.
         Eigen::Matrix3d support = Eigen::Matrix3d::Zero();
         for (const auto& n : current.normals_) support += n * n.transpose();
@@ -127,15 +185,22 @@ Estimate Tracker3D::track(const DepthFrame& frame, std::optional<double> gyroYaw
     const bool fixed = yawMode == YawMode::Fixed && !recovering &&
                        gyroYawRadians && std::isfinite(*gyroYawRadians);
     auto align = [&](double distance, const Eigen::Matrix4d& seed) {
-        if (locked)
-            return translationICP(current, previous, distance, seed, *plane.kernel_);
+        if (locked) {
+            if (!referenceIndex)
+                referenceIndex = std::make_shared<open3d::geometry::KDTreeFlann>(previous);
+            return translationICP(current, previous, *referenceIndex, distance, seed, *plane.kernel_);
+        }
         if (fixed)
             return fixedYawICP(current, previous, distance, seed, *gyroYawRadians, *plane.kernel_);
         return reg::RegistrationICP(current, previous, distance, seed, plane);
     };
+    start = Clock::now();
     const auto coarse = align(.35, initial.matrix());
+    totals.coarseMs += Ms(Clock::now() - start).count();
     if (!coarse.transformation_.allFinite()) return reject("invalid_coarse_fit");
+    start = Clock::now();
     auto fine = align(.10, coarse.transformation_);
+    totals.fineMs += Ms(Clock::now() - start).count();
     if (!fine.transformation_.allFinite() || fine.correspondence_set_.empty() || fine.fitness_ < (recovering ? .60 : .45) ||
         !std::isfinite(fine.inlier_rmse_) || fine.inlier_rmse_ > .075)
         return reject("fine_fit");

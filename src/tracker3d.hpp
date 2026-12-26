@@ -3,6 +3,8 @@
 #include <memory>
 #include <string_view>
 
+namespace open3d::geometry { class KDTreeFlann; }
+
 namespace atlas {
 // Numeric values are part of the ATV2 viewer protocol and trajectory CSV.
 enum class TrackingState : std::uint8_t {
@@ -26,6 +28,10 @@ struct Estimate {
 enum class YawMode { InitialGuess, Fixed };
 enum class ReferenceMode { PreviousFrame, Keyframe };
 
+struct TrackerTiming {
+    double cloudMs = 0, voxelMs = 0, normalsMs = 0, coarseMs = 0, fineMs = 0;
+};
+
 class Tracker3D {
 public:
     // Zero keeps the original full-resolution ICP path.
@@ -37,6 +43,7 @@ public:
     // Current camera to preceding camera, already expressed in ATLAS axes.
     Estimate updateWithRotation(const DepthFrame& frame,
                                 const std::optional<Eigen::Quaterniond>& rotation);
+    const TrackerTiming& timingTotals() const { return totals; }
     // Borrow the last accepted local scan until the next update.
     const Cloud& lastScan() const { return fullScan; }
     std::optional<std::uint64_t> referenceSequence() const { return referenceId; }
@@ -46,6 +53,7 @@ private:
     Estimate track(const DepthFrame& frame, std::optional<double> gyroYawRadians,
                    const Eigen::Quaterniond* rotation, bool fullRotation);
     Estimate reject(std::string_view reason);
+    TrackerTiming totals;
     int misses = 0;
     double voxelMeters;
     double minimumCoverage;
@@ -57,6 +65,7 @@ private:
     std::optional<double> yawSinceReference = 0;
     Cloud fullScan;
     std::shared_ptr<Cloud> referenceScan;
+    std::shared_ptr<const open3d::geometry::KDTreeFlann> referenceIndex;
     const Cloud& reference() const { return referenceScan ? *referenceScan : fullScan; }
     bool haveMotion = false;
     int assistedSteps = 0;

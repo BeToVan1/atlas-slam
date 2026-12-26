@@ -1,4 +1,5 @@
 #include "compare_turn.hpp"
+#include <open3d/pipelines/registration/Registration.h>
 #include <sstream>
 #include "simulated_camera.hpp"
 #include <algorithm>
@@ -239,11 +240,27 @@ int main() try {
     atlas::Tracker3D full3d(.04, atlas::YawMode::InitialGuess, atlas::ReferenceMode::Keyframe);
     Pose3D prior = Pose3D::Identity();
     Errors lockedErrors;
+    std::shared_ptr<atlas::Cloud> targetCheck;
+    Pose3D targetPose = Pose3D::Identity();
     for (int i = 0; i <= 12; ++i) {
         const auto truth = cameraPose({.004*i, -.002*i, .008*i}, 2*i, 5*std::sin(.4*i), -.7*i);
         const Eigen::Quaterniond delta(prior.linear().transpose() * truth.linear());
         const auto fit = full3d.updateWithRotation(render(start * truth, i), delta);
         if (!fit.accepted() || fit.rotationLocked != (i != 0)) return 49;
+        // Check the cached search against a fresh Open3D search, including
+        // frames on either side of a keyframe change.
+        auto scanCheck = full3d.lastScan().VoxelDownSample(.04);
+        if (targetCheck) {
+            const auto fresh = open3d::pipelines::registration::EvaluateRegistration(
+                *scanCheck, *targetCheck, .10, (targetPose.inverse() * fit.pose).matrix());
+            if (std::abs(fresh.fitness_ - fit.overlap) > 1e-9 ||
+                std::abs(fresh.inlier_rmse_ - fit.rmse) > 1e-9)
+                throw std::runtime_error("Cached ICP search differs from fresh search");
+        }
+        if (full3d.referenceSequence() == i) {
+            targetCheck = scanCheck;
+            targetPose = fit.pose;
+        }
         lockedErrors.add(fit.pose, truth);
         prior = truth;
     }

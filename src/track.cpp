@@ -52,15 +52,17 @@ void sendFrame(std::uint64_t sequence, const atlas::Estimate& result, const atla
 
 int main(int argc, char** argv) try {
     bool live = false, viewer = false, customWidth = false, timing = false;
+    bool stationaryReplay = false;
     int minFrames = 0;
     std::string subpixel;
     double width = 0.10, icpVoxel = 0, maxDepth = 0;
     std::string input, output;
-    const char* usage = "Usage: atlas_track [--live --viewer [--max-depth meters] [--min-frames N] [--subpixel off|3]] [--timing] [--icp-voxel meters] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
+    const char* usage = "Usage: atlas_track [--live --viewer [--max-depth meters] [--min-frames N] [--subpixel off|3]] [--timing] [--stationary-replay] [--icp-voxel meters] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--live") live = true;
         else if (arg == "--viewer") viewer = true;
+        else if (arg == "--stationary-replay") stationaryReplay = true;
         else if (arg == "--timing") timing = true;
         else if (arg == "--subpixel" && i + 1 < argc && subpixel.empty()) {
             subpixel = argv[++i];
@@ -94,6 +96,13 @@ int main(int argc, char** argv) try {
             customWidth = true;
         } else if (arg.rfind("-", 0) != 0 && input.empty()) input = arg;
         else throw std::invalid_argument(usage);
+    }
+    // Depth-only stationary clips have no IMU. Supply a known zero turn to
+    // exercise the live registration path without claiming measured rotation.
+    if (stationaryReplay) {
+        if (input.empty() || live) throw std::invalid_argument(usage);
+        if (icpVoxel == 0) icpVoxel = .04;
+        std::cerr << "Stationary replay assumes identity rotation (no recorded IMU).\n";
     }
     // Playback already contains depth values computed by the camera.
     if (!subpixel.empty() && (!live || !input.empty())) throw std::invalid_argument(usage);
@@ -129,10 +138,11 @@ int main(int argc, char** argv) try {
 
     // Existing recordings contain depth only, so preserve their original tracking path.
     const bool liveOak = live && input.empty();
+    const bool keyframes = liveOak || stationaryReplay;
     atlas::LiveRotation rotation;
     atlas::Tracker3D tracker(icpVoxel, atlas::YawMode::InitialGuess,
-        liveOak ? atlas::ReferenceMode::Keyframe : atlas::ReferenceMode::PreviousFrame,
-        liveOak ? .30 : .40);
+        keyframes ? atlas::ReferenceMode::Keyframe : atlas::ReferenceMode::PreviousFrame,
+        keyframes ? .30 : .40);
     // The capture worker owns camera start/stop. Replays must process every frame.
     std::unique_ptr<CaptureStream> stream;
     if (live) {
@@ -148,9 +158,11 @@ int main(int argc, char** argv) try {
     bool anchored = false;
     while (auto frame = stream ? stream->next() : camera->capture()) {
         const auto start = timing ? Clock::now() : Clock::time_point{};
-        const auto result = liveOak
-            ? tracker.updateWithRotation(*frame, rotation.next(frame->gyro.get()))
-            : tracker.update(*frame, frame->yawRadians);
+        std::optional<Eigen::Quaterniond> turn;
+        if (liveOak) turn = rotation.next(frame->gyro.get());
+        if (stationaryReplay) turn = Eigen::Quaterniond::Identity();
+        const auto result = keyframes ? tracker.updateWithRotation(*frame, turn)
+                                      : tracker.update(*frame, frame->yawRadians);
         if (timing) {
             totalMs += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
             if (result.accepted()) {
@@ -181,6 +193,10 @@ int main(int argc, char** argv) try {
     else camera->stop();
     if (!count) throw std::runtime_error("No frames in recording");
     if (timing) {
+        const auto& t = tracker.timingTotals();
+        std::cerr << "Mean ms/update: cloud=" << t.cloudMs / count << " voxel=" << t.voxelMs / count
+                  << " normals=" << t.normalsMs / count << " coarse=" << t.coarseMs / count
+                  << " fine=" << t.fineMs / count << '\n';
         std::cerr << "Tracker updates=" << count << " accepted=" << accepted
                   << " mean_ms=" << totalMs / count;
         if (accepted) std::cerr << " mean_scan_points=" << double(fullPoints) / accepted
