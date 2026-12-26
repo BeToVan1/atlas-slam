@@ -9,6 +9,14 @@ struct GyroRotation {
     double levelTurn = 0;  // Existing right-positive Y-only estimate, radians.
 };
 
+// OAK-D Lite raw gyro trials suggest (-X, -Y, +Z) for ATLAS rotation axes.
+// For this proper axis change, conjugating a rotation by a half-turn about Z
+// leaves its scalar part unchanged and flips the first two vector components.
+// Apply once to a relative rotation, never to a point or an already mapped turn.
+inline Eigen::Quaterniond oakRotationToAtlas(const Eigen::Quaterniond& sensor) {
+    return {sensor.w(), -sensor.x(), -sensor.y(), sensor.z()};
+}
+
 inline GyroRotation integrateRotation(const std::vector<SensorStamp>& stamps,
                                       const std::vector<Rates>& rates) {
     const auto stats = measureStream(stamps);

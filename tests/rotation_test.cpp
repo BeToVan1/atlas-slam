@@ -1,4 +1,5 @@
 #include "rotation3d.hpp"
+#include "geometry3d.hpp"
 #include <limits>
 
 int main() {
@@ -22,6 +23,29 @@ int main() {
     const auto mixed = replay().orientation;
     if (!(mixed * Vector3d::UnitY()).isApprox(-Vector3d::UnitX(), 1e-10) ||
         std::abs(mixed.norm() - 1) > 1e-12) return 3;
+    // Compare the effects on all three basis vectors, since q and -q encode
+    // the same rotation. cameraPose takes degrees and positive pitch means up.
+    auto matchesPose = [](const Eigen::Quaterniond& sensor, double yaw, double pitch, double roll) {
+        const auto expected = atlas::cameraPose(Vector3d::Zero(), yaw, pitch, roll);
+        const auto mapped = atlas::oakRotationToAtlas(sensor);
+        return mapped.toRotationMatrix().isApprox(expected.linear(), 1e-10);
+    };
+    if (!matchesPose(Eigen::Quaterniond::Identity(), 0, 0, 0)) return 6;
+    if (!matchesPose(right.orientation, 90, 0, 0) || !matchesPose(mixed, 90, 90, 0)) return 7;
+    for (double sign : {-1., 1.}) {
+        const double degrees = sign * 45;
+        const double radians = sign * halfPi / 2;
+        auto turn = [radians](Vector3d axis) {
+            return Eigen::Quaterniond(Eigen::AngleAxisd(radians, axis));
+        };
+        const auto yaw = turn(-Vector3d::UnitY());
+        const auto pitch = turn(Vector3d::UnitX());
+        const auto roll = turn(Vector3d::UnitZ());
+        if (!matchesPose(yaw, degrees, 0, 0)) return 8;
+        if (!matchesPose(pitch, 0, degrees, 0)) return 9;
+        if (!matchesPose(roll, 0, 0, degrees)) return 10;
+        if (!matchesPose(yaw * pitch * roll, degrees, degrees, degrees)) return 11;
+    }
     auto rejected = [&] {
         try { replay(); } catch (const std::invalid_argument&) { return true; }
         return false;
