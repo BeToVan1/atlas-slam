@@ -125,14 +125,21 @@ int main(int argc, char** argv) try {
     if (compare) {
         pipeline.stop();
         std::cout << "Capture complete. Comparing ICP on " << scans.size() << " scans..." << std::endl;
-        const auto result = "recordings/compare_" + suffix;
-        std::ofstream output;
-        output.exceptions(std::ios::failbit | std::ios::badbit);
-        output.open(result);
-        output << std::setprecision(12);
-        atlas::compareTurn(scans, gyro, rates, output);
-        output.close();
-        std::cout << "Comparison saved to " << result << std::endl;
+        // Replay the same capture with fresh trackers so hand motion is identical.
+        auto saveComparison = [&](int percentValid) {
+            std::string result = "recordings/compare_" + suffix;
+            if (options.compareCoverage)
+                result.insert(result.size() - 4, "_coverage" + std::to_string(percentValid));
+            std::ofstream output;
+            output.exceptions(std::ios::failbit | std::ios::badbit);
+            output.open(result);
+            output << std::setprecision(12);
+            atlas::compareTurn(scans, gyro, rates, output, percentValid / 100.0);
+            output.close();
+            std::cout << "Comparison saved to " << result << std::endl;
+        };
+        saveComparison(40);
+        if (options.compareCoverage) saveComparison(30);
     }
 #endif
 } catch (const std::exception& e) {

@@ -29,7 +29,8 @@ class Tracker3D {
 public:
     // Zero keeps the original full-resolution ICP path.
     explicit Tracker3D(double icpVoxelMeters = 0, YawMode mode = YawMode::InitialGuess,
-                       ReferenceMode referenceMode = ReferenceMode::PreviousFrame);
+                       ReferenceMode referenceMode = ReferenceMode::PreviousFrame,
+                       double minimumCoverage = .40);
     // Optional right-positive turn since the preceding update, in radians.
     Estimate update(const DepthFrame& frame, std::optional<double> gyroYawRadians = std::nullopt);
     // Borrow the last accepted local scan until the next update.
@@ -41,6 +42,7 @@ private:
     Estimate reject(std::string_view reason);
     int misses = 0;
     double voxelMeters;
+    double minimumCoverage;
     YawMode yawMode;
     ReferenceMode referenceMode;
     std::optional<std::uint64_t> referenceId;

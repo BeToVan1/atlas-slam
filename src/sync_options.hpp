@@ -6,6 +6,7 @@
 namespace atlas {
 struct SyncOptions {
     std::string experiment;
+    bool compareCoverage = false;
     SubpixelMode subpixel = SubpixelMode::Off;
 
     bool compare() const {
@@ -21,12 +22,14 @@ struct SyncOptions {
 };
 
 inline SyncOptions parseSyncOptions(int argc, const char* const* argv) {
-    const char* usage = "Usage: atlas_sync [--turn | --compare | --stationary | --forward] [--subpixel off|3]";
+    const char* usage = "Usage: atlas_sync [--turn | --compare | --stationary | --forward] [--subpixel off|3] [--compare-coverage]";
     SyncOptions options;
     bool havePrecision = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--subpixel" && !havePrecision && i + 1 < argc) {
+        if (arg == "--compare-coverage" && !options.compareCoverage) {
+            options.compareCoverage = true;
+        } else if (arg == "--subpixel" && !havePrecision && i + 1 < argc) {
             const std::string value = argv[++i];
             if (value != "off" && value != "3") throw std::invalid_argument(usage);
             options.subpixel = value == "3" ? SubpixelMode::ThreeBits : SubpixelMode::Off;
@@ -36,6 +39,7 @@ inline SyncOptions parseSyncOptions(int argc, const char* const* argv) {
             options.experiment = arg;
         } else throw std::invalid_argument(usage);
     }
+    if (options.compareCoverage && !options.compare()) throw std::invalid_argument(usage);
     return options;
 }
 }

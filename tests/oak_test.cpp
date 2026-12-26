@@ -17,6 +17,12 @@ int main() try {
         atlas::parseSyncOptions(3, invalid);
         return 6;
     } catch (const std::invalid_argument&) {}
+    const char* paired[] = {"atlas_sync", "--compare-coverage", "--forward", "--subpixel", "3"};
+    if (forward.compareCoverage || !atlas::parseSyncOptions(5, paired).compareCoverage) return 15;
+    try {
+        atlas::parseSyncOptions(2, paired);
+        return 16;
+    } catch (const std::invalid_argument&) {}
     dai::StereoDepthConfig config;
     config.setSubpixel(true);
     config.setSubpixelFractionalBits(5);

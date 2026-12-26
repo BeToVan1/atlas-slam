@@ -246,6 +246,16 @@ int main() try {
     for (int y = 0; y < dense.height; ++y)
         for (int x = 0; x < dense.width; ++x)
             dense.meters.push_back(room.meters[(y / 4) * room.width + x / 4]);
+    // Retain one pixel in three across the whole room, preserving geometric diversity.
+    auto partial = dense;
+    for (std::size_t i = 0; i < partial.meters.size(); ++i)
+        if (i % 3) partial.meters[i] = 0;
+    if (atlas::Tracker3D().update(partial).rejection != "depth_coverage") return 46;
+    std::ostringstream lower;
+    atlas::compareTurn({{5.01, partial}, {5.11, partial}}, gyro, rates, lower, .30);
+    std::istringstream records(lower.str());
+    if (!std::getline(records, line) || !std::getline(records, line) ||
+        line.substr(line.size() - 4) != ",,,,") return 47;
     atlas::Tracker3D reduced(.10);
     const auto fullSize = atlas::localCloud(dense).points_.size();
     if (!reduced.update(dense).accepted() || reduced.lastScan().points_.size() != fullSize ||

@@ -15,8 +15,11 @@ namespace reg = open3d::pipelines::registration;
 // Local ICP cannot tell similar rooms apart after a prolonged interruption.
 constexpr int maxMisses = 5;
 
-Tracker3D::Tracker3D(double icpVoxelMeters, YawMode mode, ReferenceMode referenceMode)
-    : voxelMeters(icpVoxelMeters), yawMode(mode), referenceMode(referenceMode) {
+Tracker3D::Tracker3D(double icpVoxelMeters, YawMode mode, ReferenceMode referenceMode,
+                     double minimumCoverage)
+    : voxelMeters(icpVoxelMeters), minimumCoverage(minimumCoverage), yawMode(mode), referenceMode(referenceMode) {
+    if (!(minimumCoverage > 0 && minimumCoverage <= 1))
+        throw std::invalid_argument("Minimum depth coverage must be in (0, 1].");
     if (!std::isfinite(voxelMeters) || voxelMeters < 0)
         throw std::invalid_argument("Invalid ICP voxel width");
 }
@@ -37,7 +40,7 @@ Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYa
     const bool recovering = misses > 0;
     Cloud full = localCloud(frame);
     // Sensor coverage must be checked before merging valid points.
-    if (full.points_.size() < 100 || full.points_.size() < .4 * frame.meters.size())
+    if (full.points_.size() < 100 || full.points_.size() < minimumCoverage * frame.meters.size())
         return reject("depth_coverage");
     auto reduced = voxelMeters > 0 ? full.VoxelDownSample(voxelMeters) : nullptr;
     Cloud& current = reduced ? *reduced : full;

@@ -35,11 +35,14 @@ inline void writeMotion(std::ostream& out, const Estimate& estimate,
 
 // Capture first, then run all four trackers on exactly the same frames without dropping data.
 inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<SensorStamp>& gyro,
-                        const std::vector<Rates>& rates, std::ostream& out) {
+                        const std::vector<Rates>& rates, std::ostream& out, double minimumCoverage = .40) {
     if (scans.size() < 2) throw std::runtime_error("Too few scans to compare.");
     const double bias = stationaryBiasY(gyro, rates);
-    Tracker3D baseline(.04), guided(.04), fixed(.04, YawMode::Fixed);
-    Tracker3D keyframe(.04, YawMode::Fixed, ReferenceMode::Keyframe);
+    const auto previousFrame = ReferenceMode::PreviousFrame;
+    Tracker3D baseline(.04, YawMode::InitialGuess, previousFrame, minimumCoverage);
+    Tracker3D guided(.04, YawMode::InitialGuess, previousFrame, minimumCoverage);
+    Tracker3D fixed(.04, YawMode::Fixed, previousFrame, minimumCoverage);
+    Tracker3D keyframe(.04, YawMode::Fixed, ReferenceMode::Keyframe, minimumCoverage);
     std::size_t right = 0;
     out << "frame,seconds,gyro_step_rad,plain_ok,plain_yaw_rad,plain_distance_m,"
            "guided_ok,guided_yaw_rad,guided_distance_m,"
