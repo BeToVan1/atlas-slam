@@ -154,21 +154,30 @@ int main(int argc, char** argv) try {
     if (compare) {
         pipeline.stop();
         std::cout << "Capture complete. Comparing ICP on " << scans.size() << " scans..." << std::endl;
-        // Replay the same capture with fresh trackers so hand motion is identical.
-        auto saveComparison = [&](int percentValid) {
+        const bool reuse = options.compareCoverage && atlas::sameCoverageDecisions(scans, .40, .30);
+        if (options.compareCoverage)
+            std::cout << (reuse ? "Same coverage decisions. One pass will supply both files."
+                                : "Coverage decisions differ. Running two independent passes.") << std::endl;
+        auto saveComparison = [&](int percentValid, const std::string& reusePath = "") {
             std::string result = "recordings/compare_" + suffix;
             if (options.compareCoverage)
                 result.insert(result.size() - 4, "_coverage" + std::to_string(percentValid));
-            std::ofstream output;
-            output.exceptions(std::ios::failbit | std::ios::badbit);
-            output.open(result);
-            output << std::setprecision(12);
-            atlas::compareTurn(scans, gyro, rates, output, percentValid / 100.0);
-            output.close();
+            if (!reusePath.empty()) {
+                std::filesystem::copy_file(reusePath, result);
+                std::cout << "30% reuses the 40% results. ";
+            } else {
+                std::ofstream output;
+                output.exceptions(std::ios::failbit | std::ios::badbit);
+                output.open(result);
+                output << std::setprecision(12);
+                atlas::compareTurn(scans, gyro, rates, output, percentValid / 100.0, &std::cout);
+                output.close();
+            }
             std::cout << "Comparison saved to " << result << std::endl;
+            return result;
         };
-        saveComparison(40);
-        if (options.compareCoverage) saveComparison(30);
+        const auto first = saveComparison(40);
+        if (options.compareCoverage) saveComparison(30, reuse ? first : "");
     }
 #endif
 } catch (const std::exception& e) {

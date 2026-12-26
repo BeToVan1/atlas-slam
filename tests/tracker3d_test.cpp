@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 using atlas::Pose3D;
@@ -320,8 +321,20 @@ int main() try {
     for (std::size_t i = 0; i < partial.meters.size(); ++i)
         if (i % 3) partial.meters[i] = 0;
     if (atlas::Tracker3D().update(partial).rejection != "depth_coverage") return 46;
-    std::ostringstream lower;
-    atlas::compareTurn({{5.01, partial}, {5.11, partial}}, gyro, rates, lower, .30);
+    // Thresholds are inclusive. Even one late difference requires a fresh replay.
+    DepthFrame boundary{2, 20, 20, {10,10,10,10}, std::vector<double>(400, 0.)};
+    std::fill_n(boundary.meters.begin(), 160, 1.);
+    if (!atlas::sameCoverageDecisions({{5.01, blank}, {5.11, boundary}}, .40, .30)) return 63;
+    boundary.meters[159] = std::numeric_limits<double>::quiet_NaN();
+    if (atlas::sameCoverageDecisions({{5.01, dense}, {5.11, boundary}}, .40, .30)) return 64;
+    std::fill(boundary.meters.begin() + 120, boundary.meters.end(), 0.);
+    if (atlas::sameCoverageDecisions({{5.01, boundary}}, .40, .30)) return 65;
+    boundary.meters[119] = -1.;
+    if (!atlas::sameCoverageDecisions({{5.01, boundary}}, .40, .30)) return 66;
+    std::ostringstream lower, progress;
+    atlas::compareTurn({{5.01, partial}, {5.11, partial}}, gyro, rates, lower, .30, &progress);
+    if (progress.str().find("30% coverage | 2/2 frames | 100%") == std::string::npos ||
+        lower.str().find("frames |") != std::string::npos) return 67;
     std::istringstream records(lower.str());
     if (!std::getline(records, line) || !std::getline(records, line)) return 47;
     const auto initialRow = fields(line);

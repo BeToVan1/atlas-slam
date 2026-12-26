@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
+#include <future>
 #include <optional>
 #include <ostream>
 
@@ -33,9 +35,26 @@ inline void writeMotion(std::ostream& out, const Estimate& estimate,
     previous = position;
 }
 
+inline std::size_t validDepthCount(const DepthFrame& frame) {
+    return std::count_if(frame.meters.begin(), frame.meters.end(),
+        [](double z) { return z > 0 && std::isfinite(z); });
+}
+
+// Coverage is the only setting varied between passes. A single different
+// decision can change all later poses, so check every frame before reuse.
+inline bool sameCoverageDecisions(const std::vector<TimedScan>& scans, double a, double b) {
+    for (const auto& scan : scans) {
+        const auto pixels = scan.frame.meters.size();
+        const auto valid = validDepthCount(scan.frame);
+        if ((valid < a * pixels) != (valid < b * pixels)) return false;
+    }
+    return true;
+}
+
 // Capture first, then run all five trackers on exactly the same frames without dropping data.
 inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<SensorStamp>& gyro,
-                        const std::vector<Rates>& rates, std::ostream& out, double minimumCoverage = .40) {
+                        const std::vector<Rates>& rates, std::ostream& out, double minimumCoverage = .40,
+                        std::ostream* progress = nullptr) {
     if (scans.size() < 2) throw std::runtime_error("Too few scans to compare.");
     const auto bias = gyroBias(gyro, rates);
     std::size_t right = 0;
@@ -68,6 +87,9 @@ inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<S
         out << ',' << e.accepted() << ',' << std::atan2(forward.x(), forward.z())
             << ',' << e.pose.translation().norm();
     };
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    auto nextReport = started;
     for (std::size_t i = 0; i < scans.size(); ++i) {
         const auto& scan = scans[i];
         std::optional<double> yaw;
@@ -82,8 +104,16 @@ inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<S
         }
         out << scan.frame.sequence << ',' << scan.seconds - gyro.front().seconds << ',';
         if (yaw) out << *yaw;
+        // Each task owns a different tracker history. All use the same read-only
+        // frame. Join before logging or advancing any tracker to the next frame.
+        auto fixedJob = std::async(std::launch::async, [&] { return fixed.update(scan.frame, yaw); });
+        auto keyJob = std::async(std::launch::async, [&] { return keyframe.update(scan.frame, yaw); });
+        auto fullJob = std::async(std::launch::async, [&] { return full.updateWithRotation(scan.frame, rotation); });
+        auto guidedJob = std::async(std::launch::async, [&] { return guided.update(scan.frame, yaw); });
         const std::array<Estimate, 3> estimates{
-            baseline.update(scan.frame), guided.update(scan.frame, yaw), fixed.update(scan.frame, yaw)};
+            baseline.update(scan.frame), guidedJob.get(), fixedJob.get()};
+        const auto keyed = keyJob.get();
+        const auto measured = fullJob.get();
         for (const auto& estimate : estimates) writeEstimate(estimate);
         for (std::size_t k = 0; k < estimates.size(); ++k)
             writeMotion(out, estimates[k], previous[k]);
@@ -95,7 +125,6 @@ inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<S
             if (still.has_value()) out << *still;
         }
         // Append the new tracker so the original three column groups retain their order.
-        const auto keyed = keyframe.update(scan.frame, yaw);
         writeEstimate(keyed);
         writeMotion(out, keyed, keyPrevious);
         const auto still = keyWindow.update(keyed.pose.translation(), keyed.accepted(), dt, yaw);
@@ -103,13 +132,9 @@ inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<S
         if (still.has_value()) out << *still;
         out << ',' << keyed.overlap << ',';
         if (auto id = keyframe.referenceSequence()) out << *id;
-        const auto& depths = scan.frame.meters;
-        const auto valid = std::count_if(depths.begin(), depths.end(),
-            [](double z) { return z > 0 && std::isfinite(z); });
-        out << ',' << static_cast<double>(valid) / depths.size();
+        out << ',' << static_cast<double>(validDepthCount(scan.frame)) / scan.frame.meters.size();
         for (const auto& estimate : estimates) out << ',' << estimate.rejection;
         out << ',' << keyed.rejection;
-        const auto measured = full.updateWithRotation(scan.frame, rotation);
         writeEstimate(measured);
         writeMotion(out, measured, fullPrevious);
         const Eigen::Quaterniond q(measured.pose.linear());
@@ -117,6 +142,19 @@ inline void compareTurn(const std::vector<TimedScan>& scans, const std::vector<S
             << q.y() << ',' << q.z() << ',' << measured.overlap << ',';
         if (auto id = full.referenceSequence()) out << *id;
         out << ',' << measured.rejection << '\n';
+        if (progress && (i + 1 == scans.size() || Clock::now() >= nextReport)) {
+            const auto now = Clock::now();
+            const double elapsed = std::chrono::duration<double>(now - started).count();
+            const auto done = i + 1;
+            *progress << int(std::lround(100 * minimumCoverage)) << "% coverage | "
+                      << done << '/' << scans.size() << " frames | "
+                      << 100 * done / scans.size() << "% | " << elapsed << " s elapsed";
+            if (done < scans.size() && done >= 3)
+                *progress << " | about " << std::ceil(elapsed * (scans.size() - done) / done)
+                          << " s remaining in this pass";
+            *progress << std::endl;
+            nextReport = now + std::chrono::seconds(2);
+        }
     }
 }
 }
