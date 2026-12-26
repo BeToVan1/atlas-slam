@@ -114,6 +114,8 @@ int main(int argc, char** argv) try {
     else if (live) {
 #ifdef ATLAS_WITH_DEPTHAI
         OakOptions options;
+        options.liveYaw = true;
+        options.subpixel = SubpixelMode::ThreeBits;
         if (!subpixel.empty())
             options.subpixel = subpixel == "3" ? SubpixelMode::ThreeBits : SubpixelMode::Off;
         options.decimation = 1;
@@ -124,7 +126,12 @@ int main(int argc, char** argv) try {
 #endif
     } else camera = std::make_unique<SimulatedCamera>();
 
-    atlas::Tracker3D tracker(icpVoxel);
+    // Existing recordings contain depth only, so preserve their original tracking path.
+    const bool liveOak = live && input.empty();
+    atlas::Tracker3D tracker(icpVoxel,
+        liveOak ? atlas::YawMode::Fixed : atlas::YawMode::InitialGuess,
+        liveOak ? atlas::ReferenceMode::Keyframe : atlas::ReferenceMode::PreviousFrame,
+        liveOak ? .30 : .40);
     // The capture worker owns camera start/stop. Replays must process every frame.
     std::unique_ptr<CaptureStream> stream;
     if (live) {
@@ -140,7 +147,7 @@ int main(int argc, char** argv) try {
     bool anchored = false;
     while (auto frame = stream ? stream->next() : camera->capture()) {
         const auto start = timing ? Clock::now() : Clock::time_point{};
-        const auto result = tracker.update(*frame);
+        const auto result = tracker.update(*frame, frame->yawRadians);
         if (timing) {
             totalMs += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
             if (result.accepted()) {

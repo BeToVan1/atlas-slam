@@ -1,5 +1,6 @@
 #include "capture_stream.hpp"
 #include <future>
+#include <cmath>
 #include <iostream>
 #include <stdexcept>
 
@@ -11,6 +12,7 @@ public:
     bool stopped = false;
     bool fail = false;
     int index = 0;
+    bool gap = false;
 
     void start() override { producer = std::this_thread::get_id(); }
     std::optional<DepthFrame> capture() override {
@@ -18,7 +20,9 @@ public:
         if (fail && index == 1) throw std::runtime_error("sensor disconnected");
         if (index == 500) return std::nullopt;
         const auto n = static_cast<std::uint64_t>(index++);
-        return DepthFrame{n, 1, 1, {1,1,0,0}, {double(n)}};
+        DepthFrame frame{n, 1, 1, {1,1,0,0}, {double(n)}};
+        if (!gap || n != 250) frame.yawRadians = .001;
+        return frame;
     }
     void stop() noexcept override { stopped = true; ended.set_value(); }
 };
@@ -29,7 +33,7 @@ int main() try {
         CaptureStream stream(camera);
         for (int i = 0; i < 500; ++i) {
             auto frame = stream.next();
-            if (!frame || frame->sequence != i || frame->meters.at(0) != i) return 1;
+            if (!frame || frame->sequence != i || frame->meters.at(0) != i || frame->yawRadians != .001) return 1;
         }
         if (stream.next() || stream.next()) return 2;
     }
@@ -49,7 +53,17 @@ int main() try {
     {
         CaptureStream stream(live, CaptureStream::Policy::Latest);
         ended.wait();
-        if (stream.next().value().sequence != 499 || stream.next()) return 9;
+        auto newest = stream.next().value();
+        if (newest.sequence != 499 || stream.next()) return 9;
+        if (!newest.yawRadians || std::abs(*newest.yawRadians - .5) > 1e-10) return 10;
+    }
+    TestCamera interrupted;
+    interrupted.gap = true;
+    auto complete = interrupted.ended.get_future();
+    {
+        CaptureStream stream(interrupted, CaptureStream::Policy::Latest);
+        complete.wait();
+        if (stream.next().value().yawRadians) return 11;
     }
 
     TestCamera broken;

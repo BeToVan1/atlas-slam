@@ -1,5 +1,6 @@
 """Integration tests for the threaded map stream and local PLY snapshots."""
 from collections import deque
+from io import BytesIO
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,10 +10,17 @@ from unittest.mock import patch
 
 import numpy as np
 
-from live_map import TRACKER, save_snapshot, stream_map
+from live_map import TRACKER, read_diagnostics, save_snapshot, stream_map
 
 
 class LiveMapTests(unittest.TestCase):
+    def test_calibration_messages(self):
+        messages, status = deque(), deque(maxlen=1)
+        read_diagnostics(BytesIO(b"ATLAS_STATUS Hold still\nATLAS_STATUS Retrying (2/3)\n"
+                                 b"Calibration failed\n"), messages, status)
+        self.assertEqual(list(status), ["Retrying (2/3)"])
+        self.assertEqual(list(messages), ["Calibration failed"])
+
     def test_live_subpixel(self):
         with self.assertRaises(ValueError):
             stream_map("saved.atlas", Event(), deque(), subpixel="3")

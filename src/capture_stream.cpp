@@ -30,6 +30,14 @@ void CaptureStream::produce(Camera& camera) {
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (cancelled) break;
+                // Latest can overwrite a frame before ICP sees it. Carry its
+                // rotation forward only if the entire interval is covered.
+                if (pending) {
+                    if (pending->yawRadians && frame->yawRadians)
+                        *frame->yawRadians += *pending->yawRadians;
+                    else
+                        frame->yawRadians.reset();
+                }
                 pending = std::move(frame);
             }
             changed.notify_one();

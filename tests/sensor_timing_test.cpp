@@ -1,4 +1,5 @@
-#include "gyro_calibration.hpp"
+#include "live_yaw.hpp"
+#include <sstream>
 #include <limits>
 
 void check(bool ok) {
@@ -47,6 +48,22 @@ int main() {
     check(!checkCalibration(damaged, quiet).passed());
     quiet[20][0] = std::numeric_limits<double>::quiet_NaN();
     check(!checkCalibration(clock, quiet).passed());
+    LiveYaw live;
+    std::ostringstream log;
+    // Discard one moving start, then calibrate with a small fixed Y bias.
+    for (int i = 0; i <= 500; ++i) live.push({i, i * .01}, {0, .5, 0}, log);
+    check(!live.ready());
+    for (int i = 0; i <= 500; ++i) live.push({501+i, 6 + i * .01}, {0, .003, 0}, log);
+    check(live.ready() && !live.covers(11.01));
+    for (int i = 1; i <= 10; ++i) live.push({1001+i, 11 + i * .01}, {0, .003 - 1, 0}, log);
+    check(!live.atDepth(11.015));  // First depth frame anchors the map.
+    check(std::abs(live.atDepth(11.048).value() - .033) < 1e-10);
+    check(std::abs(live.atDepth(11.1).value() - .052) < 1e-10);
+    // Missing gyro sequence breaks the constraint once, then tracking resumes.
+    live.push({1013, 11.12}, {0, .003, 0}, log);
+    live.push({1014, 11.13}, {0, .003, 0}, log);
+    check(!live.atDepth(11.125));
+    check(std::abs(live.atDepth(11.13).value()) < 1e-10);
     std::vector<SensorStamp> depth{{10, 1.005}, {11, 1.035}, {12, 1.065}};
     std::vector<SensorStamp> gyro;
     for (int i = 0; i <= 7; ++i) gyro.push_back({i, 1 + i * 0.01});

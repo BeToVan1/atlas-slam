@@ -6,8 +6,7 @@ from datetime import datetime
 import os
 from pathlib import Path
 import subprocess
-from tempfile import TemporaryFile
-from threading import Event
+from threading import Event, Thread
 from time import monotonic
 
 import numpy as np
@@ -19,7 +18,18 @@ from live_view import Scene, read_frames
 TRACKER = Path(__file__).parent / "build/live/Release/atlas_track.exe"
 
 
-def stream_map(recording, stop, updates, max_depth=None, min_frames=1, subpixel=None):
+def read_diagnostics(pipe, messages, status):
+    # Keep calibration messages separate from binary map packets.
+    for raw in pipe:
+        line = raw.decode(errors="replace").strip()
+        if line.startswith("ATLAS_STATUS "):
+            if status is not None:
+                status.append(line.removeprefix("ATLAS_STATUS "))
+        elif line:
+            messages.append(line)
+
+
+def stream_map(recording, stop, updates, max_depth=None, min_frames=1, subpixel=None, status=None):
     command = [TRACKER, "--live", "--viewer"]
     if subpixel is not None:
         if recording or subpixel not in ("off", "3"):
@@ -32,9 +42,10 @@ def stream_map(recording, stop, updates, max_depth=None, min_frames=1, subpixel=
     if recording:
         command.append(recording)
     env = dict(os.environ, OMP_NUM_THREADS="4", OPENCV_LOG_LEVEL="ERROR", DEPTHAI_LEVEL="error")
-    # Keep diagnostics out of the binary pipe, without filling a second pipe.
-    with TemporaryFile() as log, subprocess.Popen(
-            command, stdout=subprocess.PIPE, stderr=log, env=env) as proc:
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
+        messages = deque(maxlen=12)
+        diagnostics = Thread(target=read_diagnostics, args=(proc.stderr, messages, status))
+        diagnostics.start()
         try:
             cloud = np.empty((0, 3))
             start = None
@@ -52,9 +63,8 @@ def stream_map(recording, stop, updates, max_depth=None, min_frames=1, subpixel=
                 # Carry the last trusted map through rejected poses.
                 updates.append((frame._replace(cloud=cloud), fps))
             if proc.wait():
-                log.seek(0)
-                raise RuntimeError(log.read().decode(errors="replace").strip() or
-                                   f"Tracker exited with code {proc.returncode}")
+                diagnostics.join()
+                raise RuntimeError("\n".join(messages) or f"Tracker exited with code {proc.returncode}")
         finally:
             # Broken pipe makes the tracker exit and join its camera thread.
             proc.stdout.close()
@@ -62,6 +72,8 @@ def stream_map(recording, stop, updates, max_depth=None, min_frames=1, subpixel=
                 proc.wait(timeout=6)
             except subprocess.TimeoutExpired:
                 proc.terminate()
+                proc.wait()
+            diagnostics.join()
 
 
 def save_snapshot(cloud, path):
@@ -93,9 +105,7 @@ class LiveMap(QWidget):
         brand = QLabel("ATLAS")
         brand.setObjectName("brand")
         header.addWidget(brand)
-        source = "Map replay" if recording else "OAK live"
-        if subpixel is not None:
-            source += f"   |   Subpixel {subpixel}"
+        source = "Map replay" if recording else f"OAK keyframes   |   Gyro yaw   |   Subpixel {subpixel or '3'}"
         if max_depth is not None:
             source += f"   |   Depth up to {max_depth:g} m"
         if min_frames > 1:
@@ -114,7 +124,7 @@ class LiveMap(QWidget):
         self.save.clicked.connect(self.save_map)
         header.addWidget(self.save)
         layout.addWidget(self.scene, 1)
-        self.stats = QLabel("Loading recording…" if recording else "Connecting to OAK and warming up…")
+        self.stats = QLabel("Loading recording…" if recording else "Keep the camera supported and still while ATLAS connects and calibrates…")
         self.stats.setTextFormat(Qt.PlainText)
         self.stats.setObjectName("stats")
         self.stats.setWordWrap(True)
@@ -125,8 +135,9 @@ class LiveMap(QWidget):
 
         self.stop = Event()
         self.updates = deque(maxlen=1)
+        self.status = deque(maxlen=1)
         self.worker = ThreadPoolExecutor(max_workers=1)
-        self.task = self.worker.submit(stream_map, recording, self.stop, self.updates, max_depth, min_frames, subpixel)
+        self.task = self.worker.submit(stream_map, recording, self.stop, self.updates, max_depth, min_frames, subpixel, self.status)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.advance)
         self.timer.start(16)
@@ -134,6 +145,8 @@ class LiveMap(QWidget):
     def advance(self):
         # Read completion first so a final packet cannot be missed at EOF.
         done = self.task.done()
+        if self.status and not self.scene.frames:
+            self.stats.setText(self.status.popleft())
         if self.updates:
             frame, fps = self.updates.popleft()
             frames = self.scene.frames

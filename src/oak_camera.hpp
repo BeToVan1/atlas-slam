@@ -21,6 +21,7 @@ struct OakOptions {
     FilterMode filters = FilterMode::Preset;
     // Optional recording diagnostics. The caller owns these totals until stop().
     OakCaptureStats* stats = nullptr;
+    bool liveYaw = false;
 };
 void configureDepthFilters(dai::StereoDepthConfig& config, FilterMode mode);
 void configureDecimation(dai::StereoDepthConfig& config, int factor);

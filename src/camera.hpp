@@ -12,6 +12,8 @@ struct DepthFrame {
     int width, height;
     Intrinsics intrinsics;
     std::vector<double> meters;  // Owned, row-major forward depth. Zero means invalid.
+    // Live only. Right-positive change since the preceding delivered frame.
+    std::optional<double> yawRadians = std::nullopt;
 };
 
 class Camera {
