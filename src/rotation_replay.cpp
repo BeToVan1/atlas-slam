@@ -1,4 +1,5 @@
 #include "rotation3d.hpp"
+#include "gyro_calibration.hpp"
 #include "sync_recording.hpp"
 #include <iomanip>
 #include <iostream>
@@ -32,9 +33,16 @@ int replayFrames(const atlas::SyncRecording& log, std::size_t stride) {
 int main(int argc, char** argv) try {
     const bool frames = argc == 3 && std::string(argv[2]) == "--frames";
     const bool everyThird = argc == 3 && std::string(argv[2]) == "--every-third";
-    if (argc != 2 && !frames && !everyThird)
-        throw std::invalid_argument("Usage: atlas_rotation sync_recording.csv [--frames | --every-third]");
+    const bool check = argc == 3 && std::string(argv[2]) == "--calibration";
+    if (argc != 2 && !frames && !everyThird && !check)
+        throw std::invalid_argument("Usage: atlas_rotation sync_recording.csv [--frames | --every-third | --calibration]");
     const auto log = atlas::readSyncRecording(argv[1]);
+    const auto calibration = atlas::checkCalibration(log.gyro, log.rates);
+    if (check) {
+        std::cout << calibration << '\n';
+        return calibration.passed() ? 0 : 2;
+    }
+    if (!calibration.passed()) std::cerr << "Warning: " << calibration << '\n';
     if (frames || everyThird) return replayFrames(log, everyThird ? 3 : 1);
     const auto result = atlas::integrateRotation(log.gyro, log.rates);
     const Eigen::AngleAxisd net(result.orientation);

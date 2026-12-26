@@ -1,5 +1,6 @@
 #include "sync_options.hpp"
-#include "sensor_timing.hpp"
+#include "gyro_calibration.hpp"
+#include <sstream>
 #ifdef ATLAS_WITH_OPEN3D
 #include "compare_turn.hpp"
 #endif
@@ -23,8 +24,8 @@ int main(int argc, char** argv) try {
     if (compare) throw std::invalid_argument("Use the combined DepthAI and Open3D build for tracker comparisons.");
 #else
     std::vector<atlas::TimedScan> scans;
-    std::vector<atlas::Rates> rates;
 #endif
+    std::vector<atlas::Rates> rates;
     const bool timed = !options.experiment.empty();
     if (dai::Device::getAllAvailableDevices().empty())
         throw std::runtime_error("No available OAK. Close other camera programs and check USB.");
@@ -60,10 +61,9 @@ int main(int argc, char** argv) try {
                                                   : (forward ? "_forward" : "");
     const auto suffix = std::to_string(id) + label + "_sp" + precision + ".csv";
     const auto path = "recordings/sync_" + suffix;
-    std::ofstream log;
-    log.exceptions(std::ios::failbit | std::ios::badbit);
-    log.open(path);
-    log << "sensor,sequence,device_seconds,x_rad_s,y_rad_s,z_rad_s\n" << std::fixed << std::setprecision(9);
+    // Buffer timestamp rows so failed attempts never enter the replay file.
+    std::ostringstream log;
+    log << std::fixed << std::setprecision(9);
     std::vector<atlas::SensorStamp> depth, gyro;
     pipeline.start();
     std::cout << (options.axisTrial() ? "20-second axis test. Start upright. Turn once on cue and hold the final pose." :
@@ -72,7 +72,11 @@ int main(int argc, char** argv) try {
                   timed ? "20-second turn test. Hold still until the TURN RIGHT prompt."
                        : "Capturing depth timestamps and gyro rates for 12 seconds...") << std::endl;
     // Match replay calibration to the first gyro sample. Host time limits a stalled capture.
-    const auto deadline = steady_clock::now() + seconds(timed ? 30 : 12);
+    atlas::CalibrationAttempts calibration;
+    constexpr int maxAttempts = atlas::CalibrationAttempts::limit;
+    if (timed) std::cout << "Support the camera. Checking 5 seconds of stillness (1/"
+                         << maxAttempts << ")." << std::endl;
+    const auto deadline = steady_clock::now() + seconds(timed ? 30 + 5 * (maxAttempts - 1) : 12);
     int nextCue = 0;
     double elapsed = 0;
     while (steady_clock::now() < deadline && (!timed || elapsed < 20)) {
@@ -92,10 +96,27 @@ int main(int argc, char** argv) try {
                 const auto& g = packet.gyroscope;
                 const double t = duration<double>(g.getTimestampDevice().time_since_epoch()).count();
                 gyro.push_back({g.sequence, t});
-#ifdef ATLAS_WITH_OPEN3D
-                if (compare) rates.push_back({g.x, g.y, g.z});
-#endif
+                if (timed) rates.push_back({g.x, g.y, g.z});
                 elapsed = t - gyro.front().seconds;
+                if (timed && !calibration.passed && t >= gyro.front().seconds + 5.) {
+                    const auto check = atlas::checkCalibration(gyro, rates);
+                    std::cout << check << std::endl;
+                    calibration.finish(check);
+                    if (!calibration.passed) {
+                        std::cout << "HOLD STILL. Retrying calibration (" << calibration.attempt
+                                  << "/" << maxAttempts << ")." << std::endl;
+                        gyro.clear();
+                        rates.clear();
+                        depth.clear();
+#ifdef ATLAS_WITH_OPEN3D
+                        scans.clear();
+#endif
+                        log.str("");
+                        elapsed = 0;
+                        nextCue = 0;
+                        continue;
+                    }
+                }
                 if (timed && elapsed >= nextCue && elapsed < 20) {
                     const char* cue = options.cue(elapsed);
                     std::cout << int(elapsed) << " s  " << cue << std::endl;
@@ -106,7 +127,12 @@ int main(int argc, char** argv) try {
         }
         std::this_thread::sleep_for(milliseconds(2));
     }
-    log.close();
+    if (timed && !calibration.passed) throw std::runtime_error("Gyro calibration timed out.");
+    std::ofstream outputLog;
+    outputLog.exceptions(std::ios::failbit | std::ios::badbit);
+    outputLog.open(path);
+    outputLog << "sensor,sequence,device_seconds,x_rad_s,y_rad_s,z_rad_s\n" << log.str();
+    outputLog.close();
     std::cout << "Saved " << depth.size() << " depth timestamps and " << gyro.size()
               << " gyro samples to " << path << std::endl;
     if (timed && elapsed < 20) throw std::runtime_error("Gyro stopped before 20 seconds.");

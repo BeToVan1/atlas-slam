@@ -1,4 +1,5 @@
-#include "frame_turn.hpp"
+#include "gyro_calibration.hpp"
+#include <limits>
 
 void check(bool ok) {
     if (!ok) throw std::runtime_error("Unexpected timing result.");
@@ -6,6 +7,46 @@ void check(bool ok) {
 
 int main() {
     using namespace atlas;
+    std::vector<SensorStamp> clock;
+    for (int i = 0; i <= 500; ++i) clock.push_back({i, 3 + i / 100.});
+    const double rad = std::acos(-1.) / 180;
+    std::vector<Rates> quiet(501, Rates{0, -.2 * rad, 0});
+    quiet.back()[2] = 2;  // Motion at the cue must not affect the preceding calibration.
+    const auto good = checkCalibration(clock, quiet);
+    check(good.passed() && std::abs(good.meanDeg[1] + .2) < 1e-10);
+    for (int axis = 0; axis < 3; ++axis) {
+        auto moving = quiet;
+        for (int i = 0; i < 500; ++i) moving[i][axis] = (i % 2 ? 1 : -1) * rad;
+        const auto shake = checkCalibration(clock, moving);
+        check(!shake.passed() && std::abs(shake.spreadDeg[axis] - 1) < 1e-10);
+        for (auto& rate : moving) rate[axis] = -rad;
+        check(!checkCalibration(clock, moving).passed());
+    }
+    auto shortClock = clock;
+    shortClock.pop_back();
+    auto shortRates = quiet;
+    shortRates.pop_back();
+    const auto incomplete = checkCalibration(shortClock, shortRates);
+    check(!incomplete.passed());
+    CalibrationAttempts retry;
+    retry.finish(incomplete);
+    retry.finish(incomplete);
+    check(!retry.passed && retry.attempt == 3);
+    auto success = retry;
+    success.finish(good);
+    check(success.passed);
+    try {
+        retry.finish(incomplete);
+        return 2;
+    } catch (const std::runtime_error&) {}
+    auto damaged = clock;
+    damaged[40].sequence++;
+    check(!checkCalibration(damaged, quiet).passed());
+    damaged = clock;
+    damaged[50].seconds += .1;
+    check(!checkCalibration(damaged, quiet).passed());
+    quiet[20][0] = std::numeric_limits<double>::quiet_NaN();
+    check(!checkCalibration(clock, quiet).passed());
     std::vector<SensorStamp> depth{{10, 1.005}, {11, 1.035}, {12, 1.065}};
     std::vector<SensorStamp> gyro;
     for (int i = 0; i <= 7; ++i) gyro.push_back({i, 1 + i * 0.01});
