@@ -31,6 +31,12 @@ class LiveMapTests(unittest.TestCase):
                     stream_map(None, Event(), deque(), subpixel=mode)
                 self.assertEqual(launch.call_args.args[0][-2:], ["--subpixel", mode])
 
+    def test_recent_confirmations(self):
+        with patch("live_map.subprocess.Popen", side_effect=OSError("mock camera")) as launch:
+            with self.assertRaisesRegex(OSError, "mock camera"):
+                stream_map(None, Event(), deque(), min_frames=3, confirm_window=5)
+            self.assertEqual(launch.call_args.args[0][-4:], ["--confirm-window", "5", "--min-frames", "3"])
+
     def test_tracking_resolution(self):
         with patch("live_map.subprocess.Popen", side_effect=OSError("mock camera")) as launch:
             with self.assertRaisesRegex(OSError, "mock camera"):

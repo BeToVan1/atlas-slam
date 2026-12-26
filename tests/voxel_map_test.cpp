@@ -38,6 +38,38 @@ int main() try {
     observe(1, .5);
     check(confirmed.size() == 1);
 
+    // A hit can count only once per accepted frame. Expire stale evidence,
+    // keep hits on the inclusive window boundary, and retain confirmed cells.
+    try { VoxelMap bad(1, 0, 3, 2); return 4; } catch (const std::invalid_argument&) {}
+    try { VoxelMap bad(1, 0, 3, 65); return 5; } catch (const std::invalid_argument&) {}
+    VoxelMap recent(1, 0, 3, 5);
+    Cloud empty;
+    hits.points_.assign(20, Eigen::Vector3d(.1, .1, 1));
+    recent.integrate(trusted, hits); // 1
+    recent.integrate(trusted, empty);
+    recent.integrate(trusted, hits); // 3
+    recent.integrate(trusted, empty);
+    recent.integrate(trusted, empty);
+    recent.integrate(trusted, hits); // 6: frame 1 expired
+    check(recent.size() == 0);
+    trusted.state = TrackingState::Lost;
+    recent.integrate(trusted, hits);
+    trusted.state = TrackingState::Tracking;
+    recent.integrate(trusted, hits); // 7: frames 3, 6 and 7
+    check(recent.size() == 1);
+    for (int i = 0; i < 80; ++i) recent.integrate(trusted, empty);
+    recent.integrate(trusted, hits);
+    check(recent.size() == 1 && recent.samples() == 100);
+
+    VoxelMap longest(1, 0, 2, 64);
+    longest.integrate(trusted, hits);
+    for (int i = 0; i < 63; ++i) longest.integrate(trusted, empty);
+    longest.integrate(trusted, hits); // 64-frame gap invalidates the earlier hit.
+    check(longest.size() == 0);
+    for (int i = 0; i < 62; ++i) longest.integrate(trusted, empty);
+    longest.integrate(trusted, hits);
+    check(longest.size() == 1);
+
     VoxelMap limited(.05, 5);
     Estimate moved{Pose3D::Identity(), 1, 0};
     moved.pose.translation().z() = 8;

@@ -1,5 +1,6 @@
 #include "voxel_map.hpp"
 #include <algorithm>
+#include <bitset>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -20,9 +21,12 @@ void MapMemory::do_deallocate(void* p, std::size_t bytes, std::size_t alignment)
     std::pmr::new_delete_resource()->deallocate(p, bytes, alignment);
 }
 
-VoxelMap::VoxelMap(double meters, double maxDepthMeters, int minFrames)
+VoxelMap::VoxelMap(double meters, double maxDepthMeters, int minFrames, int confirmWindow)
     : width(meters), maxDepth(maxDepthMeters), threshold(minFrames), cells(&usage) {
     if (minFrames < 1) throw std::invalid_argument("Minimum frame count must be positive");
+    if (confirmWindow < 0 || confirmWindow > 64 || (confirmWindow && confirmWindow < minFrames))
+        throw std::invalid_argument("Confirmation window must cover the threshold and be at most 64 frames");
+    if (confirmWindow) windowMask = ~std::uint64_t{0} >> (64 - confirmWindow);
     if (!std::isfinite(maxDepth) || maxDepth < 0)
         throw std::invalid_argument("Map depth limit must be finite and nonnegative");
     if (!std::isfinite(width) || width <= 0)
@@ -53,9 +57,18 @@ void VoxelMap::integrate(const Estimate& result, const Cloud& scan) {
             key[axis] = static_cast<int>(index);
         }
         auto& cell = cells[key];
-        if (cell.lastFrame != currentFrame) {
+        // Confirm once. Looking away must not erase an established surface.
+        if (cell.frameCount < threshold && cell.lastFrame != currentFrame) {
+            if (windowMask) {
+                // Advance only when seen again. Missing accepted frames add zero bits.
+                const auto gap = currentFrame - cell.lastFrame;
+                const auto history = gap >= 64 ? 0 : cell.recentHits << gap;
+                cell.recentHits = (history | 1) & windowMask;
+                cell.frameCount = std::bitset<64>(cell.recentHits).count();
+            } else {
+                ++cell.frameCount;
+            }
             cell.lastFrame = currentFrame;
-            ++cell.frameCount;
             if (cell.frameCount == threshold) ++visible;
         }
         ++cell.count;

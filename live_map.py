@@ -32,7 +32,7 @@ def read_diagnostics(pipe, messages, status):
             messages.append(line)
 
 
-def stream_map(recording, stop, updates, max_depth=None, min_frames=1, subpixel=None, status=None, icp_cm=4):
+def stream_map(recording, stop, updates, max_depth=None, min_frames=1, subpixel=None, status=None, icp_cm=4, confirm_window=None):
     command = [TRACKER, "--live", "--viewer"]
     if icp_cm != 4:
         command.extend(["--icp-voxel", str(icp_cm / 100)])
@@ -42,6 +42,8 @@ def stream_map(recording, stop, updates, max_depth=None, min_frames=1, subpixel=
         command.extend(["--subpixel", subpixel])
     if max_depth is not None:
         command.extend(["--max-depth", str(max_depth)])
+    if confirm_window is not None:
+        command.extend(["--confirm-window", str(confirm_window)])
     if min_frames != 1:
         command.extend(["--min-frames", str(min_frames)])
     if recording:
@@ -121,7 +123,7 @@ class MapScene(Scene):
 
 
 class LiveMap(QWidget):
-    def __init__(self, recording=None, max_depth=None, min_frames=1, subpixel=None, icp_cm=4):
+    def __init__(self, recording=None, max_depth=None, min_frames=1, subpixel=None, icp_cm=4, confirm_window=None):
         super().__init__()
         self.snapshot = bool(recording and Path(recording).suffix.lower() == ".ply")
         self.setWindowTitle("ATLAS  /  " + (Path(recording).name if self.snapshot else "Live mapping"))
@@ -149,7 +151,7 @@ class LiveMap(QWidget):
         if max_depth is not None:
             source += f"   |   Depth up to {max_depth:g} m"
         if min_frames > 1:
-            source += f"   |   {min_frames}+ frames"
+            source += f"   |   {min_frames}/{confirm_window} frames" if confirm_window else f"   |   {min_frames}+ frames"
         title = "Saved map" if self.snapshot else f"{source}    ·    {icp_cm} cm ICP"
         header.addWidget(QLabel(f"   /   {title}    ·    5 cm map"))
         header.addStretch()
@@ -226,7 +228,7 @@ class LiveMap(QWidget):
             self.stats.setText(f"{len(points):,} stored voxels    |    Height relative to the first camera pose    |    View changes leave the original file intact")
             return
         self.worker = ThreadPoolExecutor(max_workers=1)
-        self.task = self.worker.submit(stream_map, recording, self.stop, self.updates, max_depth, min_frames, subpixel, self.status, icp_cm)
+        self.task = self.worker.submit(stream_map, recording, self.stop, self.updates, max_depth, min_frames, subpixel, self.status, icp_cm, confirm_window)
         self.timer.timeout.connect(self.advance)
         self.timer.start(16)
 
@@ -309,16 +311,19 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("recording", nargs="?")
     parser.add_argument("--max-depth", type=float, help="Maximum forward depth added to the map in meters")
+    parser.add_argument("--confirm-window", type=int, help="Require confirmations within this many accepted frames (1-64)")
     parser.add_argument("--min-frames", type=int, default=1, help="Distinct accepted frames required per voxel")
     parser.add_argument("--subpixel", choices=("off", "3"), help="Live OAK disparity precision in fractional bits")
     parser.add_argument("--icp-cm", type=int, choices=(4, 6), default=4,
                         help="Tracking voxel size in cm. The map stays at 5 cm.")
     args = parser.parse_args()
     snapshot = args.recording and Path(args.recording).suffix.lower() == ".ply"
-    if snapshot and (args.max_depth is not None or args.min_frames != 1 or args.icp_cm != 4):
+    if snapshot and (args.max_depth is not None or args.min_frames != 1 or args.icp_cm != 4 or args.confirm_window is not None):
         parser.error("Capture and tracker settings do not apply to saved PLY maps.")
     if args.recording and args.subpixel is not None:
         parser.error("--subpixel only applies to live OAK capture")
+    if args.confirm_window is not None and not args.min_frames <= args.confirm_window <= 64:
+        parser.error("--confirm-window must be at least --min-frames and at most 64")
     if not 1 <= args.min_frames <= 2147483647:
         parser.error("--min-frames must be a positive 32-bit integer")
     if args.max_depth is not None and (not np.isfinite(args.max_depth) or args.max_depth <= 0):
@@ -327,7 +332,7 @@ if __name__ == "__main__":
         parser.error("Build atlas_track in build/live with Open3D and DepthAI enabled in Release.")
     app = QApplication([])
     try:
-        viewer = LiveMap(args.recording, args.max_depth, args.min_frames, args.subpixel, args.icp_cm)
+        viewer = LiveMap(args.recording, args.max_depth, args.min_frames, args.subpixel, args.icp_cm, args.confirm_window)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     viewer.show()

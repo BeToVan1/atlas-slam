@@ -20,7 +20,7 @@ private:
 
 class VoxelMap {
 public:
-    explicit VoxelMap(double meters, double maxDepthMeters = 0, int minFrames = 1);
+    explicit VoxelMap(double meters, double maxDepthMeters = 0, int minFrames = 1, int confirmWindow = 0);
     VoxelMap(const VoxelMap&) = delete;
     VoxelMap& operator=(const VoxelMap&) = delete;
     void integrate(const Estimate& result, const Cloud& scan);
@@ -43,10 +43,12 @@ private:
         std::uint64_t count = 0;
         std::uint64_t frameCount = 0;
         std::uint64_t lastFrame = 0;
+        std::uint64_t recentHits = 0; // Bit zero is the most recent sighting.
     };
     double width;
     double maxDepth; // Camera forward depth in meters. Zero disables clipping.
     std::uint64_t threshold;
+    std::uint64_t windowMask = 0; // Zero selects lifetime confirmation.
     std::uint64_t currentFrame = 0;
     std::size_t visible = 0;
     std::uint64_t observations = 0;

@@ -53,11 +53,11 @@ void sendFrame(std::uint64_t sequence, const atlas::Estimate& result, const atla
 int main(int argc, char** argv) try {
     bool live = false, viewer = false, customWidth = false, timing = false;
     bool stationaryReplay = false;
-    int minFrames = 0;
+    int minFrames = 0, confirmWindow = 0;
     std::string subpixel;
     double width = 0.10, icpVoxel = 0, maxDepth = 0;
     std::string input, output;
-    const char* usage = "Usage: atlas_track [--live --viewer [--max-depth meters] [--min-frames N] [--subpixel off|3]] [--timing] [--stationary-replay] [--icp-voxel meters] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
+    const char* usage = "Usage: atlas_track [--live --viewer [--max-depth meters] [--min-frames N] [--confirm-window N] [--subpixel off|3]] [--timing] [--stationary-replay] [--icp-voxel meters] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--live") live = true;
@@ -72,6 +72,12 @@ int main(int argc, char** argv) try {
             std::size_t used;
             minFrames = std::stoi(value, &used);
             if (used != value.size() || minFrames < 1) throw std::invalid_argument(usage);
+        } else if (arg == "--confirm-window" && i + 1 < argc && confirmWindow == 0) {
+            const std::string value = argv[++i];
+            std::size_t used;
+            confirmWindow = std::stoi(value, &used);
+            if (used != value.size() || confirmWindow < 1 || confirmWindow > 64)
+                throw std::invalid_argument(usage);
         } else if (arg == "--max-depth" && i + 1 < argc && maxDepth == 0) {
             const std::string value = argv[++i];
             std::size_t used;
@@ -106,14 +112,14 @@ int main(int argc, char** argv) try {
     }
     // Playback already contains depth values computed by the camera.
     if (!subpixel.empty() && (!live || !input.empty())) throw std::invalid_argument(usage);
-    if ((maxDepth || minFrames) && !live) throw std::invalid_argument(usage);
+    if ((maxDepth || minFrames || confirmWindow) && !live && output.empty()) throw std::invalid_argument(usage);
     if (live) {
         if (!viewer || !output.empty()) throw std::invalid_argument(usage);
         if (!customWidth) width = .05;
         if (icpVoxel == 0) icpVoxel = .04;
     }
     std::unique_ptr<atlas::VoxelMap> map;
-    if (live || !output.empty()) map = std::make_unique<atlas::VoxelMap>(width, maxDepth, minFrames ? minFrames : 1);
+    if (live || !output.empty()) map = std::make_unique<atlas::VoxelMap>(width, maxDepth, minFrames ? minFrames : 1, confirmWindow);
     else if (customWidth) throw std::invalid_argument(usage);
 #ifdef _WIN32
     if (viewer && _setmode(_fileno(stdout), _O_BINARY) == -1)
