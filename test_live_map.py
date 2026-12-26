@@ -2,6 +2,7 @@
 from collections import deque
 from io import BytesIO
 from pathlib import Path
+import csv
 import subprocess
 import tempfile
 from threading import Event
@@ -11,7 +12,8 @@ from unittest.mock import patch
 import numpy as np
 
 from map_layers import height_colors, load_snapshot, neighbor_counts, select_points
-from live_map import TRACKER, read_diagnostics, save_snapshot, stream_map
+from live_view import DisplayFrame
+from live_map import TrackingLog, TRACKER, read_diagnostics, save_snapshot, stream_map
 
 
 class LiveMapTests(unittest.TestCase):
@@ -42,6 +44,33 @@ class LiveMapTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "mock camera"):
                 stream_map(None, Event(), deque(), icp_cm=6)
             self.assertEqual(launch.call_args.args[0][-2:], ["--icp-voxel", "0.06"])
+
+    def test_history_stops_at_displayed_frame_and_continues(self):
+        history = TrackingLog()
+        self.addCleanup(history.buffer.close)
+        pose = np.eye(3, 4)
+        cloud = np.zeros((3, 3))
+        for index, status in enumerate(("Tracking", "Lost", "Recovered")):
+            history.record(DisplayFrame(10 + index, pose, cloud, status), index / 10, 3)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "map.csv"
+            history.save(path, 11)
+            with path.open() as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual([r["frame"] for r in rows], ["10", "11"])
+            self.assertEqual(rows[-1]["status"], "Lost")
+            self.assertEqual(rows[-1]["accepted"], "0")
+            with self.assertRaises(FileExistsError):
+                history.save(path, 12)
+            pose[0, 3] = .12
+            history.record(DisplayFrame(14, pose, cloud, "Tracking"), .4, 3)
+            second = path.with_name("next.csv")
+            history.save(second, 14)
+            with second.open() as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual([r["accepted"] for r in rows], ["1", "0", "1", "1"])
+            self.assertEqual(float(rows[0]["x_m"]), 0)
+            self.assertEqual(float(rows[-1]["x_m"]), .12)
 
     def test_layers(self):
         # Neighbors above and below the displayed layer still count.
@@ -86,7 +115,14 @@ class LiveMapTests(unittest.TestCase):
             subprocess.run([TRACKER.with_name("atlas.exe"), "--record", path], check=True,
                            stdout=subprocess.PIPE, timeout=20)
             updates = deque()
-            stream_map(path, Event(), updates)
+            history = TrackingLog()
+            self.addCleanup(history.buffer.close)
+            stream_map(path, Event(), updates, history=history)
+            history.save(path.with_suffix(".csv"), updates[-1][0].sequence)
+            with path.with_suffix(".csv").open() as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 36)
+            self.assertEqual(int(rows[-1]["voxels"]), len(updates[-1][0].cloud))
             self.assertEqual([frame.sequence for frame, _ in updates], list(range(36)))
             self.assertGreater(len(updates[-1][0].cloud), len(updates[0][0].cloud))
             self.assertGreater(updates[-1][1], 0)

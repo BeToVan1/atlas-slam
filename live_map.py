@@ -1,12 +1,14 @@
 """Run python live_map.py for OAK capture or pass a .atlas recording or saved .ply map."""
 import argparse
+import csv
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import os
 from pathlib import Path
 import subprocess
-from threading import Event, Thread
+from tempfile import SpooledTemporaryFile
+from threading import Event, Lock, Thread
 from time import monotonic
 
 import numpy as np
@@ -15,10 +17,42 @@ from PyQt5.QtGui import QImage
 from PyQt5.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
                              QLabel, QPushButton, QSlider, QComboBox, QCheckBox)
 
-from live_view import Scene, DisplayFrame, read_frames
+from live_view import ACCEPTED, STATES, Scene, DisplayFrame, read_frames
 from map_layers import height_colors, load_snapshot, neighbor_counts, select_points
 
 TRACKER = Path(__file__).parent / "build/live/Release/atlas_track.exe"
+
+
+class TrackingLog:
+    """Store each tracker packet before the viewer drops superseded updates."""
+
+    def __init__(self):
+        # Spill long sessions to a temporary file. Never retain point clouds.
+        self.buffer = SpooledTemporaryFile(max_size=1024 * 1024, mode="w+", newline="", encoding="utf-8")
+        self.lock = Lock()
+        self.writer = csv.writer(self.buffer)
+        self.writer.writerow(["frame", "elapsed_s", "status", "accepted", "voxels",
+                              "x_m", "y_m", "z_m", "r00", "r01", "r02", "r10",
+                              "r11", "r12", "r20", "r21", "r22"])
+
+    def record(self, frame, elapsed, voxels):
+        # Times are host arrival times. Rejected frames carry the last trusted pose.
+        accepted = int(STATES.index(frame.status) in ACCEPTED)
+        with self.lock:
+            self.writer.writerow([frame.sequence, elapsed, frame.status, accepted, voxels,
+                                  *frame.pose[:, 3], *frame.pose[:, :3].ravel()])
+
+    def save(self, path, through_frame):
+        # The tracker may have advanced beyond the frame on screen at click time.
+        with self.lock, Path(path).open("x", newline="", encoding="utf-8") as out:
+            self.buffer.seek(0)
+            try:
+                for line in self.buffer:
+                    out.write(line)
+                    if line.startswith(f"{through_frame},"):
+                        break
+            finally:
+                self.buffer.seek(0, os.SEEK_END)
 
 
 def read_diagnostics(pipe, messages, status):
@@ -32,7 +66,7 @@ def read_diagnostics(pipe, messages, status):
             messages.append(line)
 
 
-def stream_map(recording, stop, updates, max_depth=None, min_frames=1, subpixel=None, status=None, icp_cm=4, confirm_window=None):
+def stream_map(recording, stop, updates, max_depth=None, min_frames=1, subpixel=None, status=None, icp_cm=4, confirm_window=None, history=None):
     command = [TRACKER, "--live", "--viewer"]
     if icp_cm != 4:
         command.extend(["--icp-voxel", str(icp_cm / 100)])
@@ -67,6 +101,8 @@ def stream_map(recording, stop, updates, max_depth=None, min_frames=1, subpixel=
                     start = now
                 elif now > start:
                     fps = index / (now - start)
+                if history is not None:
+                    history.record(frame, now - start, len(cloud))
                 # Carry the last trusted map through rejected poses.
                 updates.append((frame._replace(cloud=cloud), fps))
             if proc.wait():
@@ -161,7 +197,8 @@ class LiveMap(QWidget):
             button = QPushButton(label)
             button.clicked.connect(lambda _, t=top: self.scene.reset(t))
             header.addWidget(button)
-        self.save = QPushButton("Save full PLY")
+        self.save = QPushButton("Save PLY + CSV")
+        self.save.setToolTip("Save the full map and tracking history through this frame")
         self.save.setObjectName("save")
         self.save.setEnabled(False)
         self.save.clicked.connect(self.save_map)
@@ -227,8 +264,9 @@ class LiveMap(QWidget):
             self.set_cloud(points)
             self.stats.setText(f"{len(points):,} stored voxels    |    Height relative to the first camera pose    |    View changes leave the original file intact")
             return
+        self.history = TrackingLog()
         self.worker = ThreadPoolExecutor(max_workers=1)
-        self.task = self.worker.submit(stream_map, recording, self.stop, self.updates, max_depth, min_frames, subpixel, self.status, icp_cm, confirm_window)
+        self.task = self.worker.submit(stream_map, recording, self.stop, self.updates, max_depth, min_frames, subpixel, self.status, icp_cm, confirm_window, self.history)
         self.timer.timeout.connect(self.advance)
         self.timer.start(16)
 
@@ -286,12 +324,18 @@ class LiveMap(QWidget):
 
     def save_map(self):
         path = Path("recordings") / datetime.now().strftime("map_%Y%m%d_%H%M%S_%f.ply")
+        frame = self.scene.frames[-1]
         try:
             path.parent.mkdir(exist_ok=True)
-            save_snapshot(self.scene.frames[-1].cloud, path)
-            self.hint.setText(f"Saved {path}   ·   Esc to close")
+            save_snapshot(frame.cloud, path)
         except OSError as error:
             self.hint.setText(f"Save failed. {error}")
+            return
+        try:
+            self.history.save(path.with_suffix(".csv"), frame.sequence)
+            self.hint.setText(f"Saved {path} and matching tracking CSV")
+        except OSError as error:
+            self.hint.setText(f"Saved {path}. CSV failed. {error}")
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
@@ -304,6 +348,8 @@ class LiveMap(QWidget):
         self.stop.set()
         if self.worker is not None:
             self.worker.shutdown(wait=False)
+            # Wait for the final writer via a callback without blocking the UI.
+            self.task.add_done_callback(lambda _, log=self.history: log.buffer.close())
         super().closeEvent(event)
 
 
