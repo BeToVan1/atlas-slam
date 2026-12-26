@@ -16,6 +16,7 @@ struct Estimate {
     double rmse;  // Distance between matched points in meters.
     TrackingState state = TrackingState::Tracking;
     std::string_view rejection{};  // Empty on success. Reasons are static literals.
+    bool rotationLocked = false;  // Accepted with all three gyro axes constrained.
     bool accepted() const {
         return state == TrackingState::Tracking || state == TrackingState::Assisted ||
                state == TrackingState::Recovered;
@@ -33,12 +34,17 @@ public:
                        double minimumCoverage = .40);
     // Optional right-positive turn since the preceding update, in radians.
     Estimate update(const DepthFrame& frame, std::optional<double> gyroYawRadians = std::nullopt);
+    // Current camera to preceding camera, already expressed in ATLAS axes.
+    Estimate updateWithRotation(const DepthFrame& frame,
+                                const std::optional<Eigen::Quaterniond>& rotation);
     // Borrow the last accepted local scan until the next update.
     const Cloud& lastScan() const { return fullScan; }
     std::optional<std::uint64_t> referenceSequence() const { return referenceId; }
     std::size_t trackingPoints() const { return reference().points_.size(); }
 
 private:
+    Estimate track(const DepthFrame& frame, std::optional<double> gyroYawRadians,
+                   const Eigen::Quaterniond* rotation, bool fullRotation);
     Estimate reject(std::string_view reason);
     int misses = 0;
     double voxelMeters;

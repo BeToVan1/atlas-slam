@@ -110,7 +110,7 @@ int main() try {
         if (!aided.accepted() || after.angle > 1 || after.peak > .05) return 18;
     }
 
-    // Run calibration, integration and all four ICP paths on a synchronized synthetic pair.
+    // Run calibration, integration and all five ICP paths on a synchronized synthetic pair.
     std::vector<atlas::SensorStamp> gyro;
     std::vector<atlas::Rates> rates;
     const double turnRad = 20 * std::acos(-1.) / 180.;
@@ -139,6 +139,44 @@ int main() try {
     std::string coverage;
     if (!std::getline(last, coverage, ',') || std::stod(coverage) < .4 || std::stod(coverage) > 1)
         return 44;
+    // Preserve the original 50 fields, then verify the fifth tracker uses
+    // the deliberately biased 19.6 degree gyro measurement.
+    auto fields = [](const std::string& row) {
+        std::istringstream stream(row + ",");
+        std::vector<std::string> values;
+        for (std::string value; std::getline(stream, value, ',');) values.push_back(value);
+        return values;
+    };
+    const auto fullRow = fields(line);
+    if (fullRow.size() != 67 || fullRow[50] != "1" || fullRow[59] != "1" ||
+        std::abs(std::stod(fullRow[51]) - .98 * turnRad) > 1e-5 || !fullRow[66].empty())
+        return 48;
+    // Exercise raw XYZ rates through bias removal, axis mapping, ICP and CSV output.
+    const auto combined = cameraPose({.01, -.01, .025}, 5, 3, -4);
+    const Eigen::AngleAxisd axis(combined.linear());
+    const Eigen::Vector3d rate = axis.axis() * (axis.angle() / .1);
+    auto tiltedRates = rates;
+    for (int i = 501; i <= 511; ++i)
+        tiltedRates[i] = {-rate.x(), .03 - rate.y(), rate.z()};
+    auto comparePair = [&](const std::vector<atlas::SensorStamp>& stamps) {
+        std::ostringstream output;
+        atlas::compareTurn({{5.01, render(start, 0)}, {5.11, render(start * combined, 1)}},
+                           stamps, tiltedRates, output);
+        std::istringstream input(output.str());
+        std::string row;
+        for (int i = 0; i < 3; ++i) std::getline(input, row);
+        return fields(row);
+    };
+    const auto tilted = comparePair(gyro);
+    if (tilted.size() != 67 || tilted[50] != "1" || tilted[59] != "1") return 60;
+    const Eigen::Quaterniond logged(std::stod(tilted[60]), std::stod(tilted[61]),
+                                     std::stod(tilted[62]), std::stod(tilted[63]));
+    if (!logged.toRotationMatrix().isApprox(combined.linear(), 1e-5)) return 61;
+    auto skipped = gyro;
+    for (int i = 506; i <= 511; ++i) ++skipped[i].sequence;
+    const auto gapRow = comparePair(skipped);
+    if (gapRow.size() != 67 || gapRow[50] != "1" || gapRow[59] != "0") return 62;
+
     // The simulated turn exceeds the yaw threshold for the accepted trackers.
     if (columns[31] || columns[32] || columns[42] || columns[33] != 1 ||
         std::abs(columns[34] - .98 * turnRad) > 1e-5 || columns[44] != 1) return 35;
@@ -196,6 +234,33 @@ int main() try {
     const auto recovered = fallback.update(render(start, 3), std::acos(-1.));
     if (recovered.state != State::Recovered || !recovered.pose.linear().isIdentity(.01)) return 30;
 
+    // Known simultaneous translation, yaw, pitch and roll across keyframe changes.
+    atlas::Tracker3D full3d(.04, atlas::YawMode::InitialGuess, atlas::ReferenceMode::Keyframe);
+    Pose3D prior = Pose3D::Identity();
+    Errors lockedErrors;
+    for (int i = 0; i <= 12; ++i) {
+        const auto truth = cameraPose({.004*i, -.002*i, .008*i}, 2*i, 5*std::sin(.4*i), -.7*i);
+        const Eigen::Quaterniond delta(prior.linear().transpose() * truth.linear());
+        const auto fit = full3d.updateWithRotation(render(start * truth, i), delta);
+        if (!fit.accepted() || fit.rotationLocked != (i != 0)) return 49;
+        lockedErrors.add(fit.pose, truth);
+        prior = truth;
+    }
+    lockedErrors.report("3D gyro with translation", .025, 1e-7);
+    if (full3d.referenceSequence() == 0) return 50;
+    const auto held = render(start * prior, 13);
+    const auto freeFit = full3d.updateWithRotation(held, std::nullopt);
+    if (!freeFit.accepted() || freeFit.rotationLocked || full3d.referenceSequence() != 13) return 51;
+    if (full3d.updateWithRotation(blank, Eigen::Quaterniond::Identity()).accepted()) return 52;
+    // One new interval does not cover the gap. Ignore even a valid half-turn.
+    const auto back3d = full3d.updateWithRotation(render(start * prior, 15), Eigen::Quaterniond(0,1,0,0));
+    if (back3d.state != State::Recovered || back3d.rotationLocked ||
+        !back3d.pose.linear().isApprox(prior.linear(), .01)) return 53;
+    if (!full3d.updateWithRotation(render(start * prior, 16), Eigen::Quaterniond::Identity()).rotationLocked)
+        return 54;
+    const auto invalid = full3d.updateWithRotation(render(start * prior, 17), Eigen::Quaterniond(0,0,0,0));
+    if (!invalid.accepted() || invalid.rotationLocked) return 55;
+
     // Measure a paper-length move followed by a hold, with identical input for both trackers.
     const auto level = cameraPose({-.7,1.4,-1.5}, 0, 0, 0);
     atlas::Tracker3D successive(.04, atlas::YawMode::Fixed);
@@ -237,8 +302,12 @@ int main() try {
 
     std::ostringstream diagnostics;
     atlas::compareTurn({{5.01, blank}, {5.11, render(start, 1)}}, gyro, rates, diagnostics);
-    if (diagnostics.str().find(",0,depth_coverage,depth_coverage,depth_coverage,depth_coverage\n")
-        == std::string::npos) return 45;
+    std::istringstream failures(diagnostics.str());
+    if (!std::getline(failures, line) || !std::getline(failures, line)) return 45;
+    const auto emptyRow = fields(line);
+    if (emptyRow.size() != 67 || emptyRow[45] != "0" || emptyRow[59] != "0") return 56;
+    for (int index : {46, 47, 48, 49, 66})
+        if (emptyRow[index] != "depth_coverage") return 57;
 
     // Densify a room image so the reduced scan falls below 40% of the pixels.
     const auto room = render(start, 0);
@@ -254,8 +323,11 @@ int main() try {
     std::ostringstream lower;
     atlas::compareTurn({{5.01, partial}, {5.11, partial}}, gyro, rates, lower, .30);
     std::istringstream records(lower.str());
-    if (!std::getline(records, line) || !std::getline(records, line) ||
-        line.substr(line.size() - 4) != ",,,,") return 47;
+    if (!std::getline(records, line) || !std::getline(records, line)) return 47;
+    const auto initialRow = fields(line);
+    if (initialRow.size() != 67 || initialRow[59] != "0") return 58;
+    for (int index : {3, 6, 9, 33, 50})
+        if (initialRow[index] != "1") return 59;
     atlas::Tracker3D reduced(.10);
     const auto fullSize = atlas::localCloud(dense).points_.size();
     if (!reduced.update(dense).accepted() || reduced.lastScan().points_.size() != fullSize ||

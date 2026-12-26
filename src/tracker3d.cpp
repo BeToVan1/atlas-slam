@@ -35,7 +35,47 @@ Estimate Tracker3D::reject(std::string_view reason) {
     return {pose, 0, 0, misses == 1 ? TrackingState::Uncertain : TrackingState::Lost, reason};
 }
 
+// With orientation fixed, the derivative of each plane error with respect
+// to translation is just the matched surface normal. Solve for XYZ only.
+static reg::RegistrationResult translationICP(const Cloud& source, const Cloud& target,
+                                               double distance, const Eigen::Matrix4d& seed,
+                                               const reg::RobustKernel& kernel) {
+    Pose3D step(seed);
+    auto fit = reg::EvaluateRegistration(source, target, distance, seed);
+    for (int iteration = 0; iteration < 30; ++iteration) {
+        if (fit.correspondence_set_.size() < 3) return {};
+        Eigen::Matrix3d system = Eigen::Matrix3d::Zero();
+        Eigen::Vector3d rhs = Eigen::Vector3d::Zero();
+        for (const auto& match : fit.correspondence_set_) {
+            const auto& normal = target.normals_[match[1]];
+            const double error = normal.dot(step * source.points_[match[0]] - target.points_[match[1]]);
+            const double weight = kernel.Weight(error);
+            system.noalias() += weight * normal * normal.transpose();
+            rhs.noalias() -= weight * error * normal;
+        }
+        system.diagonal().array() += 1e-9 * system.trace();
+        const Eigen::Vector3d delta = system.ldlt().solve(rhs);
+        if (!delta.allFinite()) return {};
+        step.translation() += delta;
+        auto next = reg::EvaluateRegistration(source, target, distance, step.matrix());
+        if (std::abs(next.fitness_ - fit.fitness_) < 1e-6 &&
+            std::abs(next.inlier_rmse_ - fit.inlier_rmse_) < 1e-6) return next;
+        fit = std::move(next);
+    }
+    return fit;
+}
+
 Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYawRadians) {
+    return track(frame, gyroYawRadians, nullptr, false);
+}
+
+Estimate Tracker3D::updateWithRotation(const DepthFrame& frame,
+                                       const std::optional<Eigen::Quaterniond>& rotation) {
+    return track(frame, std::nullopt, rotation ? &*rotation : nullptr, true);
+}
+
+Estimate Tracker3D::track(const DepthFrame& frame, std::optional<double> gyroYawRadians,
+                          const Eigen::Quaterniond* rotation, bool fullRotation) {
     if (misses >= maxMisses) return {pose, 0, 0, TrackingState::RestartRequired, "restart_required"};
     const bool recovering = misses > 0;
     Cloud full = localCloud(frame);
@@ -79,10 +119,16 @@ Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYa
     // A partial sum cannot describe the turn from the retained reference.
     if (gyroYawRadians && yawSinceReference) *gyroYawRadians += *yawSinceReference;
     else gyroYawRadians.reset();
-    const Pose3D initial = recovering ? predicted : gyroInitialGuess(predicted, gyroYawRadians);
+    Pose3D initial = recovering ? predicted : gyroInitialGuess(predicted, gyroYawRadians);
+    const bool locked = rotation && !recovering && std::abs(rotation->squaredNorm() - 1.) < 1e-6;
+    // relative already includes the accepted turns since the last keyframe.
+    // predicted also contains a forecast of this turn, so replace its rotation.
+    if (locked) initial.linear() = relative.linear() * rotation->normalized().toRotationMatrix();
     const bool fixed = yawMode == YawMode::Fixed && !recovering &&
                        gyroYawRadians && std::isfinite(*gyroYawRadians);
     auto align = [&](double distance, const Eigen::Matrix4d& seed) {
+        if (locked)
+            return translationICP(current, previous, distance, seed, *plane.kernel_);
         if (fixed)
             return fixedYawICP(current, previous, distance, seed, *gyroYawRadians, *plane.kernel_);
         return reg::RegistrationICP(current, previous, distance, seed, plane);
@@ -137,13 +183,14 @@ Estimate Tracker3D::update(const DepthFrame& frame, std::optional<double> gyroYa
     relative = step;
     // A gap invalidates the accumulated gyro angle. Anchor again after recovery.
     const bool missingYaw = !gyroYawRadians || !std::isfinite(*gyroYawRadians);
-    const bool promote = !keyframes || recovering || (yawMode == YawMode::Fixed && missingYaw) ||
+    const bool fallback = fullRotation ? !locked : (yawMode == YawMode::Fixed && missingYaw);
+    const bool promote = !keyframes || recovering || fallback ||
                          step.translation().norm() >= .20 || fine.fitness_ < .65 ||
                          Eigen::AngleAxisd(step.linear()).angle() >= std::acos(-1.) / 12;
     yawSinceReference = missingYaw ? std::nullopt : gyroYawRadians;
     keepScan(promote);
     const auto state = recovering ? TrackingState::Recovered :
                        assisted ? TrackingState::Assisted : TrackingState::Tracking;
-    return {pose, fine.fitness_, fine.inlier_rmse_, state};
+    return {pose, fine.fitness_, fine.inlier_rmse_, state, {}, locked};
 }
 }
