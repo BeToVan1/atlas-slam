@@ -70,6 +70,10 @@ int main() try {
     if (config.getMedianFilter() != Median::KERNEL_7x7 || !post.speckleFilter.enable ||
         !post.spatialFilter.enable || !post.temporalFilter.enable)
         throw std::runtime_error("Default filter preset changed.");
+    configureDepthFilters(config, FilterMode::MedianSpeckle);
+    if (config.getMedianFilter() != Median::KERNEL_7x7 || !post.speckleFilter.enable ||
+        post.spatialFilter.enable || post.temporalFilter.enable)
+        throw std::runtime_error("Expected only median and speckle filtering.");
     for (auto mode : {FilterMode::Off, FilterMode::Median, FilterMode::Speckle,
                       FilterMode::Spatial, FilterMode::Temporal}) {
         configureDepthFilters(config, mode);

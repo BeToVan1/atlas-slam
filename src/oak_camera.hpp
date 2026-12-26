@@ -13,7 +13,7 @@ struct OakCaptureStats {
     double conversionMs = 0;
 };
 
-enum class FilterMode { Preset, Off, Median, Speckle, Spatial, Temporal };
+enum class FilterMode { Preset, Off, Median, Speckle, Spatial, Temporal, MedianSpeckle };
 
 struct OakOptions {
     SubpixelMode subpixel = defaultOakSubpixel;

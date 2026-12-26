@@ -23,9 +23,13 @@ def measure(depth):
     return valid.mean(), span
 
 
-def compare(folder):
+DEFAULT_MODES = ('off', 'median', 'speckle', 'spatial', 'temporal')
+PAIR_MODES = ('off', 'median', 'speckle', 'median-speckle')
+
+
+def compare(folder, modes=DEFAULT_MODES):
     results = {}
-    for mode in ('off', 'median', 'speckle', 'spatial', 'temporal'):
+    for mode in modes:
         depth, calibration = read_clip(folder / f'controlled_{mode}.atlas')
         if results and (depth.shape, calibration) != reference:
             raise ValueError('Expected matching frame counts, dimensions and calibration')
@@ -37,18 +41,18 @@ def compare(folder):
     if not common.any():
         raise ValueError('No shared pixels with usable depth in at least half the frames')
     print(f'{len(depth)} frames per clip, {common.sum():,} shared pixels for span statistics')
-    print('Filter      Coverage  Median span  Span >50cm  Voxels 3+  Voxels 15+')
+    print('Filter          Coverage  Median span  Span >50cm  Voxels 3+  Voxels 15+')
     for mode, (coverage, span, cells) in results.items():
         s = span[common]
         hits = np.array(list(cells.values()))
-        print(f'{mode:10} {coverage:8.1%} {100*np.median(s):9.2f} cm {(s>.5).mean():10.2%}'
+        print(f'{mode:14} {coverage:8.1%} {100*np.median(s):9.2f} cm {(s>.5).mean():10.2%}'
               f' {(hits>=3).sum():10} {(hits>=15).sum():11}')
     return results
 
 
 def plot(results, path):
     import matplotlib.pyplot as plt
-    fig, axes = plt.subplots(1, 5, figsize=(14, 4.8), facecolor='#091420')
+    fig, axes = plt.subplots(1, len(results), figsize=(2.8 * len(results), 4.8), facecolor='#091420')
     fig.subplots_adjust(left=.05, right=.99, top=.79, bottom=.22, wspace=.12)
     for i, (mode, (_, _, cells)) in enumerate(results.items()):
         ax = axes[i]
@@ -76,7 +80,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('folder', type=Path, nargs='?', default=Path('recordings'))
     parser.add_argument('--plot', type=Path)
+    parser.add_argument('--pair', action='store_true', help='Compare off, median, speckle and both together')
     args = parser.parse_args()
-    results = compare(args.folder)
+    results = compare(args.folder, PAIR_MODES if args.pair else DEFAULT_MODES)
     if args.plot:
         plot(results, args.plot)

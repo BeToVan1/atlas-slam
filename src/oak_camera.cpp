@@ -44,8 +44,10 @@ void configureSubpixel(dai::StereoDepthConfig& config, SubpixelMode mode) {
 void configureDepthFilters(dai::StereoDepthConfig& config, FilterMode mode) {
     if (mode == FilterMode::Preset) return;
     using Median = dai::StereoDepthConfig::MedianFilter;
-    config.setMedianFilter(mode == FilterMode::Median ? Median::KERNEL_7x7 : Median::MEDIAN_OFF);
-    config.postProcessing.speckleFilter.enable = mode == FilterMode::Speckle;
+    const bool combined = mode == FilterMode::MedianSpeckle;
+    const bool median = mode == FilterMode::Median || combined;
+    config.setMedianFilter(median ? Median::KERNEL_7x7 : Median::MEDIAN_OFF);
+    config.postProcessing.speckleFilter.enable = mode == FilterMode::Speckle || combined;
     config.postProcessing.spatialFilter.enable = mode == FilterMode::Spatial;
     config.postProcessing.temporalFilter.enable = mode == FilterMode::Temporal;
 }
