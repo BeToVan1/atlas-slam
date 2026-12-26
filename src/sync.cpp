@@ -37,14 +37,16 @@ int main(int argc, char** argv) try {
     std::cout << "Connected IMU: " << model << std::endl;
     if (model.empty() || model == "NONE") throw std::runtime_error("No IMU reported.");
 
-    // Keep depth filters and resolution identical across precision trials.
+    // Keep resolution fixed across filter trials.
     auto stereo = pipeline.create<dai::node::StereoDepth>()->build(true);
     stereo->initialConfig->setDepthUnit(dai::DepthUnit::MILLIMETER);
     stereo->setLeftRightCheck(true);
     configureSubpixel(*stereo->initialConfig, options.subpixel);
     const std::string precision = options.subpixel == SubpixelMode::ThreeBits ? "3" : "off";
     std::cout << "OAK subpixel: " << precision << std::endl;
-    configureDepthFilters(*stereo->initialConfig, FilterMode::Off);
+    configureDepthFilters(*stereo->initialConfig, options.filters);
+    const std::string filter = options.filters == FilterMode::Speckle ? "speckle" : "off";
+    std::cout << "Depth filters: " << filter << std::endl;
     configureDecimation(*stereo->initialConfig, 1);
     auto depthQueue = stereo->depth.createOutputQueue(16, false);
 
@@ -59,7 +61,9 @@ int main(int argc, char** argv) try {
     // Keep the timestamp first so paired logs sort chronologically.
     const std::string label = options.axisTrial() ? "_" + options.experiment.substr(2)
                                                   : (forward ? "_forward" : "");
-    const auto suffix = std::to_string(id) + label + "_sp" + precision + ".csv";
+    const std::string trial = stationary ? "_stationary_" + filter
+        : (options.filters == FilterMode::Speckle ? "_speckle" : "");
+    const auto suffix = std::to_string(id) + label + trial + "_sp" + precision + ".csv";
     const auto path = "recordings/sync_" + suffix;
     // Buffer timestamp rows so failed attempts never enter the replay file.
     std::ostringstream log;

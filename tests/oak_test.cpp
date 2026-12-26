@@ -12,6 +12,17 @@ int main() try {
         std::string(forward.cue(11)) != "HOLD STILL" ||
         atlas::parseSyncOptions(2, args).subpixel != SubpixelMode::Off)
         throw std::runtime_error("Unexpected forward trial configuration.");
+    const char* filtered[] = {"atlas_sync", "--stationary", "--subpixel", "3", "--compare-coverage",
+                              "--filters", "speckle", "--filters", "off"};
+    const auto stationary = atlas::parseSyncOptions(7, filtered);
+    if (stationary.filters != FilterMode::Speckle || !stationary.compareCoverage ||
+        forward.filters != FilterMode::Off) return 20;
+    for (int count : {6, 9}) {
+        try {
+            atlas::parseSyncOptions(count, filtered);
+            return 21;
+        } catch (const std::invalid_argument&) {}
+    }
     const char* invalid[] = {"atlas_sync", "--forward", "--compare"};
     try {
         atlas::parseSyncOptions(3, invalid);
