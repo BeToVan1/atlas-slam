@@ -151,6 +151,7 @@ if(ATLAS_WITH_OPEN3D)
         add_dependencies(atlas_track atlas)  # Copy DepthAI runtime DLLs alongside the tracker.
     endif()
     atlas_geometry_tool(atlas_cloud src/cloud.cpp)
+    atlas_geometry_tool(atlas_surface src/surface.cpp)
     if(BUILD_TESTING)
         atlas_geometry_tool(rotation_test tests/rotation_test.cpp)
         add_test(NAME rotation COMMAND rotation_test)
