@@ -1,49 +1,13 @@
-#include "frame_turn.hpp"
-#include <fstream>
+#include "sync_recording.hpp"
 #include <iomanip>
 #include <iostream>
-#include <sstream>
 #include <string>
 
 int main(int argc, char** argv) try {
     const bool turns = argc == 3 && std::string(argv[2]) == "--turns";
     if (argc != 2 && !turns)
         throw std::invalid_argument("Usage: atlas_interpolate sync_recording.csv [--turns]");
-    std::ifstream input(argv[1]);
-    if (!input) throw std::runtime_error("Cannot open sync recording.");
-    std::string line;
-    std::getline(input, line);
-    if (!line.empty() && line.back() == '\r') line.pop_back();
-    if (line != "sensor,sequence,device_seconds,x_rad_s,y_rad_s,z_rad_s")
-        throw std::runtime_error("Expected an ATLAS sync recording.");
-
-    // USB batches can arrive interleaved. Preserve each sensor's own ordering.
-    std::vector<atlas::SensorStamp> depth, gyro;
-    std::vector<atlas::Rates> rates;
-    while (std::getline(input, line)) {
-        std::istringstream row(line);
-        std::string sensor;
-        atlas::SensorStamp stamp;
-        if (!std::getline(row, sensor, ',') || !(row >> stamp.sequence) ||
-            row.get() != ',' || !(row >> stamp.seconds) || row.get() != ',')
-            throw std::runtime_error("Invalid sensor timestamp row.");
-        if (sensor == "depth") {
-            if (row.get() != ',' || row.get() != ',')
-                throw std::runtime_error("Invalid depth row.");
-            depth.push_back(stamp);
-        } else if (sensor == "gyro") {
-            double x, y, z;
-            if (!(row >> x) || row.get() != ',' || !(row >> y) || row.get() != ',' ||
-                !(row >> z) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
-                throw std::runtime_error("Invalid gyro rates.");
-            gyro.push_back(stamp);
-            rates.push_back({x, y, z});
-        } else throw std::runtime_error("Unknown sensor.");
-        if (!(row >> std::ws).eof()) throw std::runtime_error("Unexpected sensor columns.");
-    }
-    if (input.bad()) throw std::runtime_error("Cannot read sync recording.");
-    atlas::measureStream(depth);
-    atlas::measureStream(gyro);
+    const auto [depth, gyro, rates] = atlas::readSyncRecording(argv[1]);
 
     if (turns) {
         const double bias = atlas::stationaryBiasY(gyro, rates);
