@@ -5,10 +5,17 @@ from pathlib import Path
 
 import numpy as np
 
+from compare_filters import measure
 from stationary import fixed_map, read_clip
 
 
 class StationaryTests(unittest.TestCase):
+    def test_span_excludes_invalid_samples_and_sparse_pixels(self):
+        depth = np.array([[1, 0, 1], [2, 0, 2], [3, 5, 0], [4, 1, 0]])[:, None, :]
+        coverage, span = measure(depth)
+        self.assertAlmostEqual(coverage, 7 / 12)
+        np.testing.assert_allclose(span, [[2.4, np.nan, .8]])
+
     def test_count_frames_and_ignore_missing_depth(self):
         # Both pixels fall in the same voxel.
         frames = np.array([[1, 1], [0, 0], [1, 0], [0, 1]])[:, None, :]
