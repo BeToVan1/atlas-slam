@@ -56,7 +56,9 @@ int main(int argc, char** argv) try {
     std::filesystem::create_directories("recordings");
     const auto id = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
     // Keep the timestamp first so paired logs sort chronologically.
-    const auto suffix = std::to_string(id) + (forward ? "_forward" : "") + "_sp" + precision + ".csv";
+    const std::string label = options.axisTrial() ? "_" + options.experiment.substr(2)
+                                                  : (forward ? "_forward" : "");
+    const auto suffix = std::to_string(id) + label + "_sp" + precision + ".csv";
     const auto path = "recordings/sync_" + suffix;
     std::ofstream log;
     log.exceptions(std::ios::failbit | std::ios::badbit);
@@ -64,7 +66,8 @@ int main(int argc, char** argv) try {
     log << "sensor,sequence,device_seconds,x_rad_s,y_rad_s,z_rad_s\n" << std::fixed << std::setprecision(9);
     std::vector<atlas::SensorStamp> depth, gyro;
     pipeline.start();
-    std::cout << (forward ? "20-second forward test. Keep the scene fixed. Wait for MOVE CAMERA." :
+    std::cout << (options.axisTrial() ? "20-second axis test. Start upright. Turn once on cue and hold the final pose." :
+                  forward ? "20-second forward test. Keep the scene fixed. Wait for MOVE CAMERA." :
                   stationary ? "20-second stationary test. Leave the camera untouched." :
                   timed ? "20-second turn test. Hold still until the TURN RIGHT prompt."
                        : "Capturing depth timestamps and gyro rates for 12 seconds...") << std::endl;

@@ -23,6 +23,19 @@ int main() try {
         atlas::parseSyncOptions(2, paired);
         return 16;
     } catch (const std::invalid_argument&) {}
+    const char* modes[] = {"--yaw", "--pitch", "--roll"};
+    const char* cues[] = {"TURN RIGHT", "TILT LENSES UP", "ROLL LEFT"};
+    for (int i = 0; i < 3; ++i) {
+        const char* trial[] = {"atlas_sync", modes[i], "--compare-coverage"};
+        const auto axis = atlas::parseSyncOptions(2, trial);
+        if (!axis.axisTrial() || axis.compare() || std::string(axis.cue(4.99)) != "HOLD STILL" ||
+            std::string(axis.cue(5)).find(cues[i]) != 0 || std::string(axis.cue(15)) != "HOLD STILL")
+            return 17;
+        try {
+            atlas::parseSyncOptions(3, trial);
+            return 18;
+        } catch (const std::invalid_argument&) {}
+    }
     dai::StereoDepthConfig config;
     config.setSubpixel(true);
     config.setSubpixelFractionalBits(5);
