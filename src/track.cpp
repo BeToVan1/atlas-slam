@@ -1,6 +1,7 @@
 #include "voxel_map.hpp"
 #include <filesystem>
 #include "tracker3d.hpp"
+#include "rotation3d.hpp"
 #include "recording.hpp"
 #include "capture_stream.hpp"
 #ifdef ATLAS_WITH_DEPTHAI
@@ -128,8 +129,8 @@ int main(int argc, char** argv) try {
 
     // Existing recordings contain depth only, so preserve their original tracking path.
     const bool liveOak = live && input.empty();
-    atlas::Tracker3D tracker(icpVoxel,
-        liveOak ? atlas::YawMode::Fixed : atlas::YawMode::InitialGuess,
+    atlas::LiveRotation rotation;
+    atlas::Tracker3D tracker(icpVoxel, atlas::YawMode::InitialGuess,
         liveOak ? atlas::ReferenceMode::Keyframe : atlas::ReferenceMode::PreviousFrame,
         liveOak ? .30 : .40);
     // The capture worker owns camera start/stop. Replays must process every frame.
@@ -147,7 +148,9 @@ int main(int argc, char** argv) try {
     bool anchored = false;
     while (auto frame = stream ? stream->next() : camera->capture()) {
         const auto start = timing ? Clock::now() : Clock::time_point{};
-        const auto result = tracker.update(*frame, frame->yawRadians);
+        const auto result = liveOak
+            ? tracker.updateWithRotation(*frame, rotation.next(frame->gyro.get()))
+            : tracker.update(*frame, frame->yawRadians);
         if (timing) {
             totalMs += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
             if (result.accepted()) {

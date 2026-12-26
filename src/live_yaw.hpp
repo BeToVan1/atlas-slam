@@ -7,7 +7,7 @@ class LiveYaw {
     CalibrationAttempts calibration;
     std::vector<SensorStamp> stamps;
     std::vector<Rates> rates;
-    double bias = 0;
+    Rates bias{};
     std::optional<double> previousDepth;
 
 public:
@@ -18,7 +18,7 @@ public:
 
     void push(SensorStamp stamp, Rates rate, std::ostream& log) {
         if (ready()) {
-            if (!std::isfinite(stamp.seconds) || !std::isfinite(rate[1]))
+            if (!std::isfinite(stamp.seconds) || !std::all_of(rate.begin(), rate.end(), [](double v) { return std::isfinite(v); }))
                 throw std::runtime_error("Invalid live gyro measurement.");
             if (!stamps.empty() && (stamp.sequence != stamps.back().sequence + 1 ||
                 stamp.seconds <= stamps.back().seconds ||
@@ -35,7 +35,8 @@ public:
         log << check << '\n';
         calibration.finish(check);
         if (ready()) {
-            bias = stationaryBiasY(stamps, rates);
+            for (int axis = 0; axis < 3; ++axis)
+                bias[axis] = check.meanDeg[axis] * std::acos(-1.) / 180.;
             log << "ATLAS_STATUS Calibration passed. Waiting for the first map frame.\n";
         } else {
             stamps.clear();
@@ -53,11 +54,12 @@ public:
         if (previousDepth) {
             std::size_t right = 0;
             const auto raw = levelTurnRadians(stamps, rates, *previousDepth, seconds, right);
-            if (raw) yaw = *raw + bias * (seconds - *previousDepth);
+            if (raw) yaw = *raw + bias[1] * (seconds - *previousDepth);
         }
         previousDepth = seconds;
-        // Retain the sample immediately before the boundary for interpolation.
-        const auto next = std::upper_bound(stamps.begin(), stamps.end(), seconds,
+        // Keep two seconds plus a left bracket for the latest-frame consumer.
+        // A longer stall falls back to ICP instead of integrating a partial turn.
+        const auto next = std::upper_bound(stamps.begin(), stamps.end(), seconds - 2.,
             [](double t, const SensorStamp& s) { return t < s.seconds; });
         if (next != stamps.begin()) {
             const auto discard = next - stamps.begin() - 1;
@@ -65,6 +67,11 @@ public:
             rates.erase(rates.begin(), rates.begin() + discard);
         }
         return yaw;
+    }
+
+    GyroWindow snapshot() const {
+        if (!previousDepth) throw std::logic_error("No depth timestamp yet.");
+        return {*previousDepth, bias, stamps, rates};
     }
 };
 }

@@ -165,6 +165,7 @@ public:
                 readGyro();
             }
             frame.yawRadians = yaw.atDepth(t);
+            frame.gyro = std::make_shared<const atlas::GyroWindow>(yaw.snapshot());
         }
         if (options.stats) {
             options.stats->waitMs += Milliseconds(received - start).count();

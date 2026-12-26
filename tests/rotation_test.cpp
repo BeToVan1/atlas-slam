@@ -1,6 +1,8 @@
 #include "rotation3d.hpp"
 #include "geometry3d.hpp"
 #include <limits>
+#include "live_yaw.hpp"
+#include <sstream>
 
 int main() {
     using Eigen::Vector3d;
@@ -11,6 +13,39 @@ int main() {
         stamps.push_back({i, 3. + i / 100.});
         rates.push_back({.01, -.02, .03});
     }
+    // Deliver only the first and last depth frames, retaining the entire
+    // noncommuting two-axis turn even though intermediate depth frames drop.
+    atlas::LiveYaw source;
+    atlas::LiveRotation consumer;
+    std::ostringstream log;
+    for (int i = 0; i <= 700; ++i) {
+        atlas::Rates rate{.001, -.002, .003};
+        if (i > 500 && i < 600) rate[1] -= halfPi / .99;
+        if (i > 600 && i < 700) rate[0] += halfPi / .99;
+        source.push(stamps[i], rate, log);
+        if (i >= 500 && i % 5 == 0) {
+            source.atDepth(stamps[i].seconds);
+            const auto window = source.snapshot();
+            if (i == 500 && consumer.next(&window)) return 16;
+            if (i == 700) {
+                const auto turn = consumer.next(&window);
+                const Eigen::Quaterniond expected = Eigen::AngleAxisd(halfPi, Vector3d::UnitY())
+                                                  * Eigen::AngleAxisd(-halfPi, Vector3d::UnitX());
+                if (!turn || turn->angularDistance(expected) > 1e-9) return 17;
+            }
+        }
+    }
+    // A missing gyro sample invalidates the crossing only.
+    for (int i = 702; i <= 705; ++i)
+        source.push({i, 3. + i / 100.}, {.001, -.002, .003}, log);
+    source.atDepth(10.03);
+    const auto broken = source.snapshot();
+    if (consumer.next(&broken)) return 18;
+    source.atDepth(10.04);
+    const auto recovered = source.snapshot();
+    const auto afterGap = consumer.next(&recovered);
+    if (!afterGap || afterGap->angularDistance(Eigen::Quaterniond::Identity()) > 1e-9) return 19;
+
     auto replay = [&] { return atlas::integrateRotation(stamps, rates); };
     if (Eigen::AngleAxisd(replay().orientation).angle() > 1e-10) return 1;
     // Zero endpoints and 99 interior samples give exactly one quarter turn.

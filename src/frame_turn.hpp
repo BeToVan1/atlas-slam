@@ -5,6 +5,13 @@
 namespace atlas {
 using Rates = std::array<double, 3>;
 
+struct GyroWindow {
+    double depthSeconds;
+    Rates bias;
+    std::vector<SensorStamp> stamps;
+    std::vector<Rates> rates;
+};
+
 // Both replay and the paired tracker experiment require a stationary start.
 inline double stationaryBiasY(const std::vector<SensorStamp>& gyro, const std::vector<Rates>& rates) {
     if (gyro.empty() || gyro.size() != rates.size()) throw std::invalid_argument("Invalid gyro input.");

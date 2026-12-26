@@ -145,7 +145,7 @@ class LiveMap(QWidget):
         brand = QLabel("ATLAS")
         brand.setObjectName("brand")
         header.addWidget(brand)
-        source = "Map replay" if recording else f"OAK keyframes   |   Gyro yaw   |   Subpixel {subpixel or '3'}"
+        source = "Map replay" if recording else f"OAK keyframes   |   3-axis gyro   |   Subpixel {subpixel or '3'}"
         if max_depth is not None:
             source += f"   |   Depth up to {max_depth:g} m"
         if min_frames > 1:

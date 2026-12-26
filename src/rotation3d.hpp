@@ -78,6 +78,25 @@ inline std::optional<GyroRotation> rotationBetween(
     return std::nullopt;
 }
 
+// The consumer clock advances only when the tracker receives a depth frame.
+class LiveRotation {
+    std::optional<double> previous;
+public:
+    std::optional<Eigen::Quaterniond> next(const GyroWindow* window) {
+        if (!window) {
+            previous.reset();
+            return std::nullopt;
+        }
+        const auto start = previous;
+        previous = window->depthSeconds;
+        if (!start) return std::nullopt;
+        const auto turn = rotationBetween(window->stamps, window->rates,
+            Eigen::Vector3d(window->bias.data()), *start, window->depthSeconds);
+        if (!turn) return std::nullopt;
+        return oakRotationToAtlas(turn->orientation);
+    }
+};
+
 inline GyroRotation integrateRotation(const std::vector<SensorStamp>& stamps,
                                       const std::vector<Rates>& rates) {
     const auto bias = gyroBias(stamps, rates);

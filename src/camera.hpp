@@ -1,7 +1,10 @@
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
+
+namespace atlas { struct GyroWindow; }
 
 struct Intrinsics {
     double fx, fy, cx, cy;  // Focal lengths and optical center in output pixels.
@@ -14,6 +17,8 @@ struct DepthFrame {
     std::vector<double> meters;  // Owned, row-major forward depth. Zero means invalid.
     // Live only. Right-positive change since the preceding delivered frame.
     std::optional<double> yawRadians = std::nullopt;
+    // The live tracker may skip frames. Own the recent IMU history up to this frame.
+    std::shared_ptr<const atlas::GyroWindow> gyro = nullptr;
 };
 
 class Camera {
