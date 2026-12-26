@@ -17,10 +17,11 @@ inline Eigen::Quaterniond oakRotationToAtlas(const Eigen::Quaterniond& sensor) {
     return {sensor.w(), -sensor.x(), -sensor.y(), sensor.z()};
 }
 
-inline GyroRotation integrateRotation(const std::vector<SensorStamp>& stamps,
-                                      const std::vector<Rates>& rates) {
-    const auto stats = measureStream(stamps);
-    if (rates.size() != stamps.size() || stats.maxGap > maxGyroGap || stats.missing)
+// Validate the stream once. Gaps after calibration affect only intervals crossing them.
+inline Eigen::Vector3d gyroBias(const std::vector<SensorStamp>& stamps,
+                                const std::vector<Rates>& rates) {
+    measureStream(stamps);
+    if (rates.size() != stamps.size())
         throw std::invalid_argument("Incomplete gyro stream.");
     const double start = stamps.front().seconds + 5;
     if (stamps.back().seconds <= start)
@@ -32,29 +33,57 @@ inline GyroRotation integrateRotation(const std::vector<SensorStamp>& stamps,
         const Eigen::Vector3d rate(rates[i].data());
         if (!rate.allFinite()) throw std::invalid_argument("Invalid gyro rate.");
         if (stamps[i].seconds < start) {
+            if (i && (stamps[i].seconds - stamps[i-1].seconds > maxGyroGap ||
+                      stamps[i].sequence - stamps[i-1].sequence != 1))
+                throw std::invalid_argument("Gap during gyro calibration.");
             bias += rate;
             ++count;
         }
     }
-    bias /= static_cast<double>(count);
+    if (!count || start - stamps[count-1].seconds > maxGyroGap)
+        throw std::invalid_argument("Incomplete gyro calibration.");
+    return bias / static_cast<double>(count);
+}
 
+// Use the same validated stream as gyroBias. Both boundaries use device time.
+inline std::optional<GyroRotation> rotationBetween(
+    const std::vector<SensorStamp>& stamps, const std::vector<Rates>& rates,
+    const Eigen::Vector3d& bias, double start, double end) {
+    if (stamps.empty() || rates.size() != stamps.size() || !(start < end) ||
+        start < stamps.front().seconds || end > stamps.back().seconds)
+        return std::nullopt;
+
+    // First sample strictly after start. Its predecessor brackets the left edge.
+    const auto next = std::upper_bound(stamps.begin(), stamps.end(), start,
+        [](double t, const SensorStamp& sample) { return t < sample.seconds; });
     GyroRotation result;
-    for (std::size_t i = count; i < stamps.size(); ++i) {
+    for (std::size_t i = next - stamps.begin(); i < stamps.size(); ++i) {
         const double t0 = stamps[i-1].seconds, t1 = stamps[i].seconds;
-        if (t1 <= start) continue;
-        // Clip the first interval when calibration ends between samples.
-        const double left = std::max(t0, start);
-        const double alpha = interpolationFraction(t0, t1, left);
+        if (t1 - t0 > maxGyroGap || stamps[i].sequence - stamps[i-1].sequence != 1)
+            return std::nullopt;
+        const double left = std::max(t0, start), right = std::min(t1, end);
         const Eigen::Vector3d a(rates[i-1].data()), b(rates[i].data());
-        const Eigen::Vector3d first = a + alpha * (b - a);
-        const Eigen::Vector3d delta = ((first + b) * .5 - bias) * (t1 - left);
+        const Eigen::Vector3d first = a + interpolationFraction(t0, t1, left) * (b - a);
+        const Eigen::Vector3d last = a + interpolationFraction(t0, t1, right) * (b - a);
+        const Eigen::Vector3d delta = ((first + last) * .5 - bias) * (right - left);
         result.levelTurn -= delta.y();
         const double angle = delta.norm();
-        if (angle == 0) continue;
-        // Rates are measured in the moving sensor frame, so append on the right.
-        const Eigen::AngleAxisd step(angle, delta / angle);
-        result.orientation = (result.orientation * step).normalized();
+        if (angle > 0) {
+            // Each new rotation is expressed in the moving sensor frame.
+            const Eigen::AngleAxisd step(angle, delta / angle);
+            result.orientation = (result.orientation * step).normalized();
+        }
+        if (t1 >= end) return result;
     }
-    return result;
+    return std::nullopt;
+}
+
+inline GyroRotation integrateRotation(const std::vector<SensorStamp>& stamps,
+                                      const std::vector<Rates>& rates) {
+    const auto bias = gyroBias(stamps, rates);
+    const auto result = rotationBetween(stamps, rates, bias, stamps.front().seconds + 5,
+                                        stamps.back().seconds);
+    if (!result) throw std::invalid_argument("Incomplete gyro stream.");
+    return *result;
 }
 }

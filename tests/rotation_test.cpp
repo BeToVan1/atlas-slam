@@ -46,6 +46,31 @@ int main() {
         if (!matchesPose(roll, 0, 0, degrees)) return 10;
         if (!matchesPose(yaw * pitch * roll, degrees, degrees, degrees)) return 11;
     }
+    const auto bias = atlas::gyroBias(stamps, rates);
+    auto interval = [&](double a, double b) {
+        return atlas::rotationBetween(stamps, rates, bias, a, b);
+    };
+    const auto first = interval(8, 8.333), last = interval(8.333, 10);
+    if (!first || !last || (first->orientation * last->orientation).angularDistance(mixed) > 1e-10)
+        return 12;
+    const auto still = interval(4, 4.01);
+    if (!still || still->orientation.angularDistance(Eigen::Quaterniond::Identity()) > 1e-10 ||
+        interval(2.99, 3.01) || interval(9.9, 10.01) || interval(5, 5)) return 13;
+    // Clip both ends inside a single segment ramping from 0 to 10 rad/s.
+    const std::vector<atlas::SensorStamp> ramp{{0, 0}, {1, .01}};
+    const std::vector<atlas::Rates> values{{0, 0, 0}, {0, -10, 0}};
+    const auto clipped = atlas::rotationBetween(ramp, values, Vector3d::Zero(), .002, .006);
+    if (!clipped || std::abs(clipped->levelTurn - .016) > 1e-12 ||
+        !matchesPose(clipped->orientation, .016 * 90 / halfPi, 0, 0)) return 14;
+    // Drop a sample. Unaffected intervals on either side should still work.
+    auto gap = stamps;
+    auto partial = rates;
+    gap.erase(gap.begin() + 550);
+    partial.erase(partial.begin() + 550);
+    const auto calibrated = atlas::gyroBias(gap, partial);
+    if (atlas::rotationBetween(gap, partial, calibrated, 8.4, 8.6) ||
+        !atlas::rotationBetween(gap, partial, calibrated, 8, 8.49) ||
+        !atlas::rotationBetween(gap, partial, calibrated, 8.51, 9)) return 15;
     auto rejected = [&] {
         try { replay(); } catch (const std::invalid_argument&) { return true; }
         return false;

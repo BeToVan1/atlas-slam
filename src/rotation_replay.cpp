@@ -2,10 +2,40 @@
 #include "sync_recording.hpp"
 #include <iomanip>
 #include <iostream>
+#include <string>
+
+int replayFrames(const atlas::SyncRecording& log, std::size_t stride) {
+    const auto bias = atlas::gyroBias(log.gyro, log.rates);
+    std::cout << "from_frame,to_frame,dt_s,atlas_qw,atlas_qx,atlas_qy,atlas_qz\n"
+              << std::setprecision(17);
+    std::size_t total = 0, valid = 0;
+    // Match the comparison recorder's every-third-frame selection when requested.
+    for (std::size_t i = 2 * stride - 1; i < log.depth.size(); i += stride) {
+        const auto& a = log.depth[i - stride];
+        const auto& b = log.depth[i];
+        const auto turn = atlas::rotationBetween(log.gyro, log.rates, bias, a.seconds, b.seconds);
+        ++total;
+        std::cout << a.sequence << ',' << b.sequence << ',' << b.seconds - a.seconds;
+        if (turn) {
+            const auto q = atlas::oakRotationToAtlas(turn->orientation);
+            std::cout << ',' << q.w() << ',' << q.x() << ',' << q.y() << ',' << q.z();
+            ++valid;
+        } else {
+            std::cout << ",,,,";  // Missing data must remain distinct from zero rotation.
+        }
+        std::cout << '\n';
+    }
+    std::cerr << valid << '/' << total << " intervals have 3D rotations. First 5 s assumed stationary.\n";
+    return valid ? 0 : 1;
+}
 
 int main(int argc, char** argv) try {
-    if (argc != 2) throw std::invalid_argument("Usage: atlas_rotation sync_recording.csv");
+    const bool frames = argc == 3 && std::string(argv[2]) == "--frames";
+    const bool everyThird = argc == 3 && std::string(argv[2]) == "--every-third";
+    if (argc != 2 && !frames && !everyThird)
+        throw std::invalid_argument("Usage: atlas_rotation sync_recording.csv [--frames | --every-third]");
     const auto log = atlas::readSyncRecording(argv[1]);
+    if (frames || everyThird) return replayFrames(log, everyThird ? 3 : 1);
     const auto result = atlas::integrateRotation(log.gyro, log.rates);
     const Eigen::AngleAxisd net(result.orientation);
     // Axis times angle gives signed components of one equivalent rotation.
