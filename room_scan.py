@@ -18,6 +18,8 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--demo", action="store_true", help="Use the simulated room and known poses")
     source.add_argument("--rebuild", type=Path, help="Reconstruct an existing .room recording")
+    parser.add_argument("--preserve-near", action="store_true",
+                        help="Use consensus and weaken free-space updates to retain nearby surfaces")
     parser.add_argument("--consensus", action="store_true",
                         help="Check depth against neighboring views before fusing overlapping scans")
     parser.add_argument("--no-open", action="store_true")
@@ -41,7 +43,9 @@ def main():
                        check=True, env=env)
     obj, html = base.with_suffix(".obj"), base.with_suffix(".html")
     command = [tool, scan, obj]
-    if args.consensus:
+    if args.preserve_near:
+        command.append("--preserve-near")
+    elif args.consensus:
         command.append("--consensus")
     subprocess.run(command, check=True, env=env)
     with scan.open("rb") as f:

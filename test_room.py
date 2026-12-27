@@ -89,6 +89,31 @@ class RoomTests(unittest.TestCase):
         self.assertGreater(np.abs(xyz[:, 0]).min(), .15)
         self.assertLess(np.ptp(xyz[faces, 0], axis=1).max(), .15)
 
+    def test_preserve_near_retains_confirmed_foreground(self):
+        # Four views measure a close surface. Six give a conflicting background
+        # reading there. The rest of the frame consistently sees the far wall.
+        with self.scan.open("wb") as f:
+            f.write(struct.pack("<4sii4d", b"ATR1", 160, 120, 145, 145, 79.5, 59.5))
+            for seq in range(10):
+                f.write(struct.pack("<Q12d", seq, *np.eye(3, 4).ravel()))
+                depth = np.full((120, 160), 2000, dtype="<u2")
+                if seq < 4:
+                    depth[:, 40:120] = 1000
+                f.write(depth.tobytes())
+        for flag in ("--consensus", "--preserve-near"):
+            with self.subTest(mode=flag):
+                out = self.obj.with_name(flag[2:] + ".obj")
+                result = self.run_tool(ROOM, self.scan, out, flag)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                xyz, _, _ = read_obj(out)
+                self.assertGreater(np.count_nonzero(np.abs(xyz[:, 2]+2.) < .03), 500)
+                foreground = xyz[np.abs(xyz[:, 2]+1.) < .04]
+                if flag == "--preserve-near":
+                    self.assertGreater(len(foreground), 100)
+                    self.assertLess(np.abs(foreground[:, 0]).max(), .32)
+                else:
+                    self.assertEqual(len(foreground), 0)
+
     def test_tracker_capture(self):
         clip = self.scan.with_suffix(".atlas")
         with clip.open("wb") as f:

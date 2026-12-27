@@ -72,7 +72,58 @@ void filterDepth(const std::vector<std::uint16_t>& mm, o3::geometry::Image& dept
     }
 }
 
-void reconstruct(const std::string& path, const std::string& output, bool consensus) {
+// Project voxel centers into a confirmed depth image. A distant background
+// reading can contradict a real foreground hit when stereo or poses are noisy.
+// Give that free-space evidence a smaller vote, while still allowing repeated
+// observations to clear an old surface. This heuristic can retain false hits.
+void integrateForeground(fusion::UniformTSDFVolume& volume, const Eigen::Matrix4d& extrinsic,
+                         const Intrinsics& k, const o3::geometry::Image& image) {
+    const float* depth = image.PointerAs<float>();
+    const int w = image.width_, h = image.height_, n = volume.resolution_;
+    const double size = volume.voxel_length_;
+    const float truncation = static_cast<float>(volume.sdf_trunc_);
+    constexpr float freeSpaceWeight = .10f;
+
+    // Transform once, then step by one voxel along each camera-space axis.
+    const Eigen::Vector3d start = volume.origin_ + Eigen::Vector3d::Constant(.5*size);
+    const auto rotation = extrinsic.block<3,3>(0,0);
+    const Eigen::Matrix3f step = (size*rotation).cast<float>();
+    const Eigen::Vector3f base = (rotation*start + extrinsic.block<3,1>(0,3)).cast<float>();
+    const float fx = float(k.fx), fy = float(k.fy), cx = float(k.cx), cy = float(k.cy);
+
+    // Each worker owns a disjoint X slice. Frames still integrate in order.
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+    for (int x = 0; x < n; ++x) {
+        for (int y = 0; y < n; ++y) {
+            Eigen::Vector3f q = base + step.col(0)*float(x) + step.col(1)*float(y);
+            for (int z = 0; z < n; ++z, q += step.col(2)) {
+                if (q.z() <= 0 || q.z() > 4.f + truncation) continue;
+                const float invZ = 1.f/q.z();
+                const float u = q.x()*invZ*fx + cx + .5f;
+                const float v = q.y()*invZ*fy + cy + .5f;
+                if (!(u >= 0 && u < w && v >= 0 && v < h)) continue;
+                const float measured = depth[int(v)*w+int(u)];
+                if (!measured) continue;
+
+                // Convert forward depth error to distance along the viewing ray.
+                const float sdf = (measured-q.z()) * (q.norm()*invZ) / truncation;
+                if (sdf <= -1.f) continue;  // Hidden behind the measured surface.
+                const float weight = sdf >= 1.f ? freeSpaceWeight : 1.f;
+                auto& cell = volume.voxels_[volume.IndexOf(x,y,z)];
+                cell.tsdf_ = (cell.tsdf_*cell.weight_ + std::min(sdf,1.f)*weight)
+                             / (cell.weight_+weight);
+                cell.weight_ += weight;
+            }
+        }
+    }
+}
+
+enum class FusionMode { Standard, Consensus, PreserveNear };
+
+void reconstruct(const std::string& path, const std::string& output, FusionMode mode) {
+    const bool consensus = mode != FusionMode::Standard;
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open room capture");
     in.exceptions(std::ios::badbit | std::ios::failbit);
@@ -105,7 +156,10 @@ void reconstruct(const std::string& path, const std::string& output, bool consen
         Eigen::Matrix4d extrinsic = pose.inverse().matrix();
         extrinsic.row(1) *= -1;
         extrinsic.col(2) *= -1;
-        volume.Integrate(image, lens, extrinsic);
+        if (mode == FusionMode::PreserveNear)
+            integrateForeground(volume, extrinsic, k, image.depth_);
+        else
+            volume.Integrate(image, lens, extrinsic);
         if (++count % 20 == 0) std::cout << "Fused " << count << " views" << std::endl;
     };
 
@@ -161,15 +215,20 @@ void reconstruct(const std::string& path, const std::string& output, bool consen
 }
 
 int main(int argc, char** argv) try {
-    const bool consensus = argc == 4 && std::string(argv[3]) == "--consensus";
-    if (argc != 3 && (!consensus || std::string(argv[1]) == "--demo"))
-        throw std::invalid_argument("Usage: atlas_room scan.room model.obj [--consensus] | --demo scan.room");
+    FusionMode mode = FusionMode::Standard;
+    if (argc == 4 && std::string(argv[1]) != "--demo") {
+        const std::string flag(argv[3]);
+        if (flag == "--consensus") mode = FusionMode::Consensus;
+        else if (flag == "--preserve-near") mode = FusionMode::PreserveNear;
+    }
+    if (argc != 3 && mode == FusionMode::Standard)
+        throw std::invalid_argument("Usage: atlas_room scan.room model.obj [--consensus|--preserve-near] | --demo scan.room");
     if (std::string(argv[1]) == "--demo") simulate(argv[2]);
     else {
         const std::filesystem::path out(argv[2]);
         if (out.extension() != ".obj" || std::filesystem::exists(out))
             throw std::invalid_argument("Choose a new .obj path");
-        reconstruct(argv[1],argv[2],consensus);
+        reconstruct(argv[1],argv[2],mode);
     }
 } catch (const std::ios_base::failure&) {
     std::cerr << "Incomplete room capture or I/O error\n";
