@@ -9,7 +9,7 @@ import unittest
 import numpy as np
 
 from room_scan import BIN
-from surface_view import export, read_obj
+from surface_view import camera_path, export, read_obj
 
 ROOM = BIN / "atlas_room.exe"
 TRACK = BIN / "atlas_track.exe"
@@ -113,6 +113,36 @@ class RoomTests(unittest.TestCase):
                     self.assertLess(np.abs(foreground[:, 0]).max(), .32)
                 else:
                     self.assertEqual(len(foreground), 0)
+
+    def test_pivot_keeps_rotation_and_ignores_position(self):
+        right = np.array([[0, 0, 1, .4], [0, 1, 0, .25], [-1, 0, 0, 0]])
+        with self.scan.open("wb") as f:
+            f.write(struct.pack("<4sii4d", b"ATR1", 80, 60, 70, 70, 39.5, 29.5))
+            for seq, pose in enumerate([np.eye(3, 4)]*4 + [right]*4):
+                f.write(struct.pack("<Q12d", seq, *pose.ravel()))
+                f.write(np.full((60, 80), 1200, dtype="<u2").tobytes())
+        original = self.scan.read_bytes()
+        result = self.run_tool(ROOM, self.scan, self.obj, "--preserve-near", "--pivot")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        xyz, _, _ = read_obj(self.obj)
+        side = xyz[xyz[:, 0] > .9]
+        self.assertGreater(len(side), 100)
+        np.testing.assert_allclose(side[:, 0], 1.2, atol=.01)
+        self.assertAlmostEqual(side[:, 1].mean(), 0., delta=.03)
+        self.assertTrue((xyz[:, 2] < -1.1).any())
+        self.assertEqual(camera_path(self.scan)["poses"][-1], right.ravel().tolist())
+        right[:, 3] = 0
+        self.assertEqual(camera_path(self.scan, True)["poses"][-1], right.ravel().tolist())
+        html = self.scan.with_suffix(".html")
+        export(self.obj, html, room=True, scan=self.scan, pivot=True)
+        page = html.read_text(encoding="utf-8")
+        self.assertIn('"pivot":true', page)
+        self.assertIn("function setupCamera", page)
+        self.assertNotIn("@PATH@", page)
+        self.assertEqual(self.scan.read_bytes(), original)
+        self.scan.write_bytes(original[:-1])
+        with self.assertRaises(ValueError):
+            camera_path(self.scan)
 
     def test_tracker_capture(self):
         clip = self.scan.with_suffix(".atlas")

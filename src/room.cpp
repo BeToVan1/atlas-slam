@@ -122,7 +122,7 @@ void integrateForeground(fusion::UniformTSDFVolume& volume, const Eigen::Matrix4
 
 enum class FusionMode { Standard, Consensus, PreserveNear };
 
-void reconstruct(const std::string& path, const std::string& output, FusionMode mode) {
+void reconstruct(const std::string& path, const std::string& output, FusionMode mode, bool pivot) {
     const bool consensus = mode != FusionMode::Standard;
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open room capture");
@@ -131,6 +131,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     in.read(magic, 4);
     const std::string format(magic,4);
     if (format != "ATR1" && format != "ATS1") throw std::runtime_error("Invalid room file");
+    if (pivot && format == "ATS1") throw std::invalid_argument("The simulated camera changes position");
     const int w = read<std::int32_t>(in), h = read<std::int32_t>(in);
     const double fx = read<double>(in), fy = read<double>(in);
     const double cx = read<double>(in), cy = read<double>(in);
@@ -182,6 +183,9 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
             for (int c = 0; c < 4; ++c) pose.matrix()(r,c) = read<double>(in);
         if (!pose.matrix().allFinite() || !pose.linear().isUnitary(1e-5) ||
             pose.linear().determinant() < 0) throw std::runtime_error("Invalid camera pose");
+        // A desk pivot approximates rotation around the optical center. Discard
+        // estimated translation before both the neighbor checks and TSDF fusion.
+        if (pivot) pose.translation().setZero();
         in.read(reinterpret_cast<char*>(mm.data()), mm.size()*sizeof(mm[0]));
         raw += std::count_if(mm.begin(), mm.end(), [](int z) { return z >= 250 && z <= 4000; });
         if (consensus) {
@@ -216,19 +220,23 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
 
 int main(int argc, char** argv) try {
     FusionMode mode = FusionMode::Standard;
-    if (argc == 4 && std::string(argv[1]) != "--demo") {
-        const std::string flag(argv[3]);
-        if (flag == "--consensus") mode = FusionMode::Consensus;
-        else if (flag == "--preserve-near") mode = FusionMode::PreserveNear;
+    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near] [--pivot] | --demo scan.room";
+    if (argc < 3 || (std::string(argv[1]) == "--demo" && argc != 3))
+        throw std::invalid_argument(usage);
+    bool pivot = false;
+    for (int i = 3; i < argc; ++i) {
+        const std::string flag(argv[i]);
+        if (flag == "--pivot" && !pivot) pivot = true;
+        else if (flag == "--consensus" && mode == FusionMode::Standard) mode = FusionMode::Consensus;
+        else if (flag == "--preserve-near" && mode == FusionMode::Standard) mode = FusionMode::PreserveNear;
+        else throw std::invalid_argument(usage);
     }
-    if (argc != 3 && mode == FusionMode::Standard)
-        throw std::invalid_argument("Usage: atlas_room scan.room model.obj [--consensus|--preserve-near] | --demo scan.room");
     if (std::string(argv[1]) == "--demo") simulate(argv[2]);
     else {
         const std::filesystem::path out(argv[2]);
         if (out.extension() != ".obj" || std::filesystem::exists(out))
             throw std::invalid_argument("Choose a new .obj path");
-        reconstruct(argv[1],argv[2],mode);
+        reconstruct(argv[1],argv[2],mode,pivot);
     }
 } catch (const std::ios_base::failure&) {
     std::cerr << "Incomplete room capture or I/O error\n";

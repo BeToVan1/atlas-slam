@@ -1,0 +1,85 @@
+// Project the saved triangles from a recorded pose. The viewer contains no
+// depth frames, so any holes in the mesh remain visible along the path.
+function setupCamera(path, world, normals, faces, orbitMode) {
+  const view = byId('perspective'), slider = byId('position');
+  const ctx = view.getContext('2d');
+  const w = view.width = path.width, h = view.height = path.height;
+  const [fx,fy,cx,cy] = path.lens;
+  const screen = new Float32Array(world.length);
+  const light = new Float32Array(world.length/3);
+  const depth = new Float32Array(w*h);
+  const image = ctx.createImageData(w,h);
+  const button = byId('camera'), hint = byId('hint'), legend = byId('legend');
+  const orbitHint = hint.textContent, orbitLegend = legend.textContent;
+  slider.max = path.poses.length;
+  slider.value = Math.ceil(path.poses.length/2);
+
+  function renderPose() {
+    const m = path.poses[Number(slider.value)-1];
+    byId('frame').textContent = slider.value+' / '+path.poses.length;
+    depth.fill(0);
+    image.data.fill(0);
+    for (let i=0; i<world.length; i+=3) {
+      // OBJ forward is -Z. Convert to ATLAS and apply R transpose * (point - t).
+      const x=world[i]-m[3], y=world[i+1]-m[7], z=-world[i+2]-m[11];
+      const forward=m[2]*x+m[6]*y+m[10]*z;
+      screen[i+2]=0;
+      if (forward<.05) continue;
+      screen[i]=cx+fx*(m[0]*x+m[4]*y+m[8]*z)/forward;
+      screen[i+1]=cy-fy*(m[1]*x+m[5]*y+m[9]*z)/forward;
+      screen[i+2]=1/forward;
+      const nx=normals[i], ny=normals[i+1], nz=-normals[i+2];
+      const facing=nx*m[2]+ny*m[6]+nz*m[10];
+      const side=nx*m[0]+ny*m[4]+nz*m[8];
+      light[i/3]=.49+.51*Math.max(0,Math.sign(-facing)*(.61*ny-.34*side-.71*facing));
+    }
+    for (let i=0; i<faces.length; i+=3) {
+      const a=3*faces[i], b=3*faces[i+1], c=3*faces[i+2];
+      if (!screen[a+2] || !screen[b+2] || !screen[c+2]) continue;
+      const x0=screen[a], y0=screen[a+1], x1=screen[b], y1=screen[b+1], x2=screen[c], y2=screen[c+1];
+      const det=(y1-y2)*(x0-x2)+(x2-x1)*(y0-y2);
+      if (Math.abs(det)<1e-7) continue;
+      const left=Math.max(0,Math.ceil(Math.min(x0,x1,x2))), right=Math.min(w-1,Math.max(x0,x1,x2));
+      const top=Math.max(0,Math.ceil(Math.min(y0,y1,y2))), bottom=Math.min(h-1,Math.max(y0,y1,y2));
+      for (let y=top; y<=bottom; ++y) for (let x=left; x<=right; ++x) {
+        const u=((y1-y2)*(x-x2)+(x2-x1)*(y-y2))/det;
+        const v=((y2-y0)*(x-x2)+(x0-x2)*(y-y2))/det, r=1-u-v;
+        if (u<0 || v<0 || r<0) continue;
+        // Reciprocal depth interpolates linearly in screen space. Closest wins.
+        const A=u*screen[a+2], B=v*screen[b+2], C=r*screen[c+2];
+        const inv=A+B+C, slot=y*w+x;
+        if (inv<=depth[slot]) continue;
+        depth[slot]=inv;
+        const value=(A*light[a/3]+B*light[b/3]+C*light[c/3])/inv;
+        const far=Math.min(1, Math.max(0,(1/inv-.6)/2.4));
+        const k=slot*4;
+        image.data[k]=value*(122-58*far);
+        image.data[k+1]=value*(250-120*far);
+        image.data[k+2]=value*(217+25*far);
+        image.data[k+3]=255;
+      }
+    }
+    ctx.putImageData(image,0,0);
+  }
+
+  function select(camera,points=false) {
+    canvas.hidden=camera;
+    document.querySelector('aside').hidden=camera;
+    view.hidden=byId('scrub').hidden=!camera;
+    byId('inside').hidden=byId('reset').hidden=camera;
+    button.setAttribute('aria-pressed',String(camera));
+    hint.textContent=camera ? 'Move the slider to follow the scan' : orbitHint;
+    legend.textContent=camera ? 'Near · mint     /     Far · blue' : orbitLegend;
+    if (camera) {
+      for (const id of ['solid','points']) byId(id).setAttribute('aria-pressed','false');
+      renderPose();
+    } else orbitMode(points);
+  }
+
+  button.hidden=false;
+  button.onclick=()=>select(true);
+  byId('solid').onclick=()=>select(false);
+  byId('points').onclick=()=>select(false,true);
+  slider.oninput=renderPose;
+  select(path.pivot);
+}

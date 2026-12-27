@@ -18,12 +18,16 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--demo", action="store_true", help="Use the simulated room and known poses")
     source.add_argument("--rebuild", type=Path, help="Reconstruct an existing .room recording")
+    parser.add_argument("--pivot", action="store_true",
+                        help="For turns in place only. Fix position during reconstruction and retain rotation.")
     parser.add_argument("--preserve-near", action="store_true",
                         help="Use consensus and weaken free-space updates to retain nearby surfaces")
     parser.add_argument("--consensus", action="store_true",
                         help="Check depth against neighboring views before fusing overlapping scans")
     parser.add_argument("--no-open", action="store_true")
     args = parser.parse_args()
+    if args.pivot and args.demo:
+        parser.error("The demo camera moves between positions. Use --pivot only for turns in place.")
     folder = ROOT / "recordings"
     folder.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
@@ -37,7 +41,11 @@ def main():
     if args.demo:
         subprocess.run([tool, "--demo", scan], check=True, env=env)
     elif not args.rebuild:
-        print("Move slowly with overlapping views. Press Esc to finish and build the mesh.", flush=True)
+        if args.pivot:
+            print("Keep the camera in place and turn slowly. The live preview still shows tracked motion.")
+        else:
+            print("Move slowly with overlapping views.")
+        print("Press Esc to finish and build the mesh.", flush=True)
         subprocess.run([sys.executable, ROOT / "live_map.py", "--room", scan,
                         "--max-depth", "4", "--min-frames", "3", "--confirm-window", "5"],
                        check=True, env=env)
@@ -47,10 +55,12 @@ def main():
         command.append("--preserve-near")
     elif args.consensus:
         command.append("--consensus")
+    if args.pivot:
+        command.append("--pivot")
     subprocess.run(command, check=True, env=env)
     with scan.open("rb") as f:
         simulated = f.read(4) == b"ATS1"
-    export(obj, html, room=True, simulated=simulated)
+    export(obj, html, room=True, simulated=simulated, scan=scan, pivot=args.pivot)
     print(f"Mesh: {obj}\nViewer: {html}")
     if not args.no_open:
         webbrowser.open(html.as_uri())

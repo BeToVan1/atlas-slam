@@ -1,6 +1,8 @@
 """Turn the OBJ written by atlas_surface into an offline, interactive WebGL viewer."""
 import argparse
 import base64
+import json
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -30,11 +32,38 @@ def read_obj(path):
     return xyz, n, triangles.astype("<u4")
 
 
-def export(source, output, *, room=False, simulated=False):
+def camera_path(scan, pivot=False):
+    """Read just the lens and poses, skipping the raw depth payloads."""
+    with scan.open("rb") as stream:
+        header = stream.read(44)
+        if len(header) != 44:
+            raise ValueError("Incomplete room header")
+        magic, width, height, *lens = struct.unpack("<4sii4d", header)
+        if (magic not in (b"ATR1", b"ATS1") or not 3 <= width <= 4096 or
+                not 3 <= height <= 4096 or not np.isfinite(lens).all() or min(lens[:2]) <= 0):
+            raise ValueError("Invalid room calibration")
+        count, extra = divmod(scan.stat().st_size - 44, 104 + 2*width*height)
+        if extra or not count:
+            raise ValueError("Incomplete room views")
+        poses = []
+        for _ in range(count):
+            _, *values = struct.unpack("<Q12d", stream.read(104))
+            if pivot:
+                values[3] = values[7] = values[11] = 0.
+            poses.append(values)
+            stream.seek(2*width*height, 1)
+    return dict(width=width, height=height, lens=lens, poses=poses, pivot=pivot)
+
+
+def export(source, output, *, room=False, simulated=False, scan=None, pivot=False):
     if output.suffix.lower() != ".html":
         raise ValueError("Use an .html destination")
     page = Path(__file__).with_name("surface_template.html").read_text(encoding="utf-8")
     page = page.replace("@ROOM@", "true" if room else "false")
+    path = camera_path(scan, pivot) if scan else None
+    page = page.replace("@PATH@", json.dumps(path, allow_nan=False, separators=(",", ":")))
+    script = Path(__file__).with_name("camera_view.js").read_text(encoding="utf-8") if scan else ""
+    page = page.replace("@CAMERA_VIEW@", script)
     if room:
         label = "SIMULATED ROOM" if simulated else "ROOM SCAN"
         page = page.replace("Surface inspector", "Room inspector").replace("FIXED VIEWPOINT", label)
