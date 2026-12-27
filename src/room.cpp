@@ -1,0 +1,150 @@
+#include "room_scan.hpp"
+#include "simulated_camera.hpp"
+#include <open3d/camera/PinholeCameraIntrinsic.h>
+#include <open3d/geometry/RGBDImage.h>
+#include <open3d/geometry/TriangleMesh.h>
+#include <open3d/io/TriangleMeshIO.h>
+#include <open3d/pipelines/integration/UniformTSDFVolume.h>
+#include <algorithm>
+#include <iostream>
+#include <string>
+
+namespace {
+namespace o3 = open3d;
+namespace fusion = o3::pipelines::integration;
+using atlas::Pose3D;
+
+// Render the existing box room with known poses. This checks fusion separately
+// from camera tracking, including the signs of all three coordinate axes.
+void simulate(const std::string& path) {
+    atlas::RoomScan scan(path, true);
+    DepthFrame f{0, 160, 120, {105,105,79.5,59.5}, {}};
+    const std::vector<Eigen::Vector3d> positions = {
+        {-.85, 0, .75}, {1.05, 0, -.75}, {-1.9, -.25, -.9}, {.5, .35, 1.35}
+    };
+    for (const auto& eye : positions) {
+        for (double pitch : {-42., 0., 38.}) {
+            for (int yaw = 0; yaw < 360; yaw += 20) {
+                const auto pose = atlas::cameraPose(eye, yaw, pitch, 0);
+                f.meters.clear();
+                for (int row = 0; row < f.height; ++row) {
+                    for (int col = 0; col < f.width; ++col) {
+                        const auto p = makePoint(col, row, 1, f.intrinsics);
+                        const Eigen::Vector3d ray = pose.linear() * Eigen::Vector3d(p.x,p.y,p.z);
+                        f.meters.push_back(nearestDepth({eye.x(),1.35+eye.y(),eye.z()}, {ray.x(),ray.y(),ray.z()}));
+                    }
+                }
+                ++f.sequence;
+                scan.add(f, pose);
+            }
+        }
+    }
+}
+
+template<class T> T read(std::istream& in) {
+    T value;
+    in.read(reinterpret_cast<char*>(&value), sizeof(value));
+    return value;
+}
+
+// Ignore isolated matches and mixed foreground/background measurements.
+void filterDepth(const std::vector<std::uint16_t>& mm, o3::geometry::Image& depth) {
+    const int w = depth.width_, h = depth.height_;
+    auto* output = depth.PointerAs<float>();
+    std::fill_n(output, mm.size(), 0.f);
+    for (int y = 1; y < h-1; ++y) {
+        for (int x = 1; x < w-1; ++x) {
+            const int i = y*w+x, z = mm[i];
+            if (z < 250 || z > 4000) continue;
+            int support = 0, sum = 0;
+            for (int row : {-w,0,w}) {
+                for (int col = -1; col <= 1; ++col) {
+                    const int other = mm[i+row+col];
+                    if (std::abs(z-other) <= 25+z/50) {
+                        ++support;
+                        sum += other;
+                    }
+                }
+            }
+            if (support >= 5) output[i] = sum / (1000.f * support);
+        }
+    }
+}
+
+void reconstruct(const std::string& path, const std::string& output) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("Cannot open room capture");
+    in.exceptions(std::ios::badbit | std::ios::failbit);
+    char magic[4];
+    in.read(magic, 4);
+    const std::string format(magic,4);
+    if (format != "ATR1" && format != "ATS1") throw std::runtime_error("Invalid room file");
+    const int w = read<std::int32_t>(in), h = read<std::int32_t>(in);
+    const double fx = read<double>(in), fy = read<double>(in);
+    const double cx = read<double>(in), cy = read<double>(in);
+    if (w < 3 || w > 4096 || h < 3 || h > 4096 || !(fx > 0 && fy > 0) ||
+        !std::isfinite(fx+fy+cx+cy)) throw std::runtime_error("Invalid room calibration");
+    const o3::camera::PinholeCameraIntrinsic lens(w,h,fx,fy,cx,cy);
+    o3::geometry::RGBDImage image;
+    image.depth_.Prepare(w,h,1,sizeof(float));
+    std::vector<std::uint16_t> mm(w*h);
+    // Bounded 8 m cube, 3.125 cm cells, 10 cm signed distance truncation.
+    fusion::UniformTSDFVolume volume(8., 256, .10, fusion::TSDFVolumeColorType::NoColor,
+                                     Eigen::Vector3d(-4,-4,-4));
+    int count = 0;
+    std::uint64_t last = 0;
+    while (in.peek() != EOF) {
+        const auto seq = read<std::uint64_t>(in);
+        if (count && seq <= last) throw std::runtime_error("Out-of-order room frames");
+        last = seq;
+        Pose3D pose = Pose3D::Identity();
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 4; ++c) pose.matrix()(r,c) = read<double>(in);
+        if (!pose.matrix().allFinite() || !pose.linear().isUnitary(1e-5) ||
+            pose.linear().determinant() < 0) throw std::runtime_error("Invalid camera pose");
+        in.read(reinterpret_cast<char*>(mm.data()), mm.size()*sizeof(mm[0]));
+        filterDepth(mm, image.depth_);
+        // Open3D needs world-to-camera with image Y down. Store the mesh
+        // Y up, looking toward -Z, matching the ATLAS surface viewer.
+        Eigen::Matrix4d extrinsic = pose.inverse().matrix();
+        extrinsic.row(1) *= -1;
+        extrinsic.col(2) *= -1;
+        volume.Integrate(image, lens, extrinsic);
+        if (++count % 20 == 0)
+            std::cout << "Fused " << count << " views through frame " << seq << std::endl;
+    }
+    if (count < 3) throw std::runtime_error("Need at least three accepted views");
+    auto mesh = volume.ExtractTriangleMesh();
+    if (mesh->triangles_.empty()) throw std::runtime_error("No depth surfaces found");
+    const auto [labels, counts, areas] = mesh->ClusterConnectedTriangles();
+    std::vector<bool> discard;
+    for (int label : labels) discard.push_back(counts[label] < 80);
+    mesh->RemoveTrianglesByMask(discard);
+    mesh->RemoveUnreferencedVertices();
+    if (mesh->triangles_.empty()) throw std::runtime_error("No connected room surfaces");
+    mesh = mesh->FilterSmoothTaubin(4);
+    mesh->ComputeVertexNormals();
+    mesh->triangle_normals_.clear();
+    if (!o3::io::WriteTriangleMesh(output, *mesh, false, false, true, false, false))
+        throw std::runtime_error("Room mesh export failed");
+    std::cout << count << " views, " << mesh->triangles_.size() << " triangles. Extents (m): "
+              << (mesh->GetMaxBound()-mesh->GetMinBound()).transpose() << '\n';
+}
+}
+
+int main(int argc, char** argv) try {
+    if (argc != 3) throw std::invalid_argument("Usage: atlas_room scan.room model.obj | --demo scan.room");
+    if (std::string(argv[1]) == "--demo") simulate(argv[2]);
+    else {
+        const std::filesystem::path out(argv[2]);
+        if (out.extension() != ".obj" || std::filesystem::exists(out))
+            throw std::invalid_argument("Choose a new .obj path");
+        reconstruct(argv[1],argv[2]);
+    }
+} catch (const std::ios_base::failure&) {
+    std::cerr << "Incomplete room capture or I/O error\n";
+    return 1;
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 1;
+}

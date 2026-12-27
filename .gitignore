@@ -3,6 +3,7 @@ build/
 *.exe
 *.obj
 *.ply
+*.room
 *.db
 recordings/
 .env

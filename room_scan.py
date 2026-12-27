@@ -1,0 +1,54 @@
+"""Record with the live tracker, then reconstruct a room and open its local viewer."""
+import argparse
+from datetime import datetime
+import os
+from pathlib import Path
+import subprocess
+import sys
+import webbrowser
+
+from surface_view import export
+
+ROOT = Path(__file__).resolve().parent
+BIN = ROOT / "build/live/Release"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--demo", action="store_true", help="Use the simulated room and known poses")
+    source.add_argument("--rebuild", type=Path, help="Reconstruct an existing .room recording")
+    parser.add_argument("--no-open", action="store_true")
+    args = parser.parse_args()
+    folder = ROOT / "recordings"
+    folder.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    base = folder / (("simulated_" if args.demo else "room_") + stamp)
+    scan = args.rebuild or base.with_suffix(".room")
+    tool = BIN / "atlas_room.exe"
+    if not tool.is_file():
+        parser.error("Build atlas_room in build/live, Release configuration")
+    env = dict(os.environ, OMP_NUM_THREADS="4")
+    print(f"Depth and camera poses: {scan}", flush=True)
+    if args.demo:
+        subprocess.run([tool, "--demo", scan], check=True, env=env)
+    elif not args.rebuild:
+        print("Move slowly with overlapping views. Press Esc to finish and build the mesh.", flush=True)
+        subprocess.run([sys.executable, ROOT / "live_map.py", "--room", scan,
+                        "--max-depth", "4", "--min-frames", "3", "--confirm-window", "5"],
+                       check=True, env=env)
+    obj, html = base.with_suffix(".obj"), base.with_suffix(".html")
+    subprocess.run([tool, scan, obj], check=True, env=env)
+    with scan.open("rb") as f:
+        simulated = f.read(4) == b"ATS1"
+    export(obj, html, room=True, simulated=simulated)
+    print(f"Mesh: {obj}\nViewer: {html}")
+    if not args.no_open:
+        webbrowser.open(html.as_uri())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (subprocess.CalledProcessError, OSError, ValueError) as error:
+        sys.exit(f"Room reconstruction stopped. {error}")

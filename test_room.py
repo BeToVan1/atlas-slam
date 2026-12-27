@@ -1,0 +1,81 @@
+"""End-to-end checks of the ATLAS room recorder and Open3D fusion."""
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import unittest
+
+import numpy as np
+
+from room_scan import BIN
+from surface_view import export, read_obj
+
+ROOM = BIN / "atlas_room.exe"
+TRACK = BIN / "atlas_track.exe"
+
+
+@unittest.skipUnless(ROOM.exists() and TRACK.exists(), "Build atlas_room and atlas_track in Release")
+class RoomTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.scan = Path(temp.name) / "scan.room"
+        self.obj = self.scan.with_suffix(".obj")
+
+    def run_tool(self, *command):
+        return subprocess.run(command, capture_output=True, timeout=40,
+                              env=dict(os.environ, OMP_NUM_THREADS="4"))
+
+    def test_two_walls(self):
+        # Facing +Z at the origin, then facing +X at x=.4 and y=.25.
+        right = np.array([[0, 0, 1, .4], [0, 1, 0, .25], [-1, 0, 0, 0]])
+        with self.scan.open("wb") as f:
+            f.write(struct.pack("<4sii4d", b"ATR1", 80, 60, 70, 70, 39.5, 29.5))
+            for seq, (pose, mm) in enumerate([(np.eye(3, 4), 1200), (right, 1600), (right, 1600)]):
+                f.write(struct.pack("<Q12d", seq, *pose.ravel()))
+                f.write(np.full((60, 80), mm, dtype="<u2").tobytes())
+        result = self.run_tool(ROOM, self.scan, self.obj)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        xyz, normals, _ = read_obj(self.obj)
+        front, side = xyz[:, 0] < 1, xyz[:, 0] > 1
+        self.assertGreater(front.sum(), 200)
+        self.assertGreater(side.sum(), 200)
+        np.testing.assert_allclose(xyz[front, 2], -1.2, atol=.01)
+        np.testing.assert_allclose(xyz[side, 0], 2., atol=.01)
+        self.assertAlmostEqual(xyz[side, 1].mean(), .25, delta=.03)
+        self.assertGreater(normals[front, 2].mean(), .99)
+        self.assertLess(normals[side, 0].mean(), -.99)
+        html = self.obj.with_suffix(".html")
+        export(self.obj, html, room=True)
+        page = html.read_text(encoding="utf-8")
+        self.assertIn("ROOM SCAN", page)
+        self.assertIn("const room=true", page)
+        self.assertNotEqual(self.run_tool(ROOM, self.scan, self.obj).returncode, 0)
+
+    def test_tracker_capture(self):
+        clip = self.scan.with_suffix(".atlas")
+        with clip.open("wb") as f:
+            f.write(b"ATLAS01\0")
+            for seq in range(18):
+                f.write(struct.pack("<cQii4d", b"F", seq, 80, 60, 70, 70, 39.5, 29.5))
+                # A side wall and floor give the tracker three independent normals.
+                y, x = np.indices((60, 80))
+                z = np.minimum(1.234, 70 * .35 / np.maximum(39.5 - x, 1))
+                z = np.minimum(z, 70 * .30 / np.maximum(y - 29.5, 1))
+                if seq == 0:
+                    z.fill(0)  # The rejected frame must never reach the file.
+                f.write(z.astype("<f8").tobytes())
+            f.write(b"E")
+        result = self.run_tool(TRACK, "--room", self.scan, "--stationary-replay", clip)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = self.scan.read_bytes()
+        self.assertEqual(data[:4], b"ATR1")
+        self.assertEqual(struct.unpack_from("<Q", data, 44)[0], 1)
+        self.assertEqual(len(data), 44 + 10 * (104 + 80*60*2))
+        self.assertEqual(struct.unpack_from("<H", data, 44 + 104 + 2*70)[0], 1234)
+        self.assertNotEqual(self.run_tool(TRACK, "--room", self.scan, clip).returncode, 0)
+        self.assertEqual(self.scan.read_bytes(), data)
+        self.scan.write_bytes(data[:-1])
+        self.assertNotEqual(self.run_tool(ROOM, self.scan, self.obj).returncode, 0)
+        self.assertFalse(self.obj.exists())

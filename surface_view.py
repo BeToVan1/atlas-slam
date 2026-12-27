@@ -30,10 +30,14 @@ def read_obj(path):
     return xyz, n, triangles.astype("<u4")
 
 
-def export(source, output):
+def export(source, output, *, room=False, simulated=False):
     if output.suffix.lower() != ".html":
         raise ValueError("Use an .html destination")
     page = Path(__file__).with_name("surface_template.html").read_text(encoding="utf-8")
+    page = page.replace("@ROOM@", "true" if room else "false")
+    if room:
+        label = "SIMULATED ROOM" if simulated else "ROOM SCAN"
+        page = page.replace("Surface inspector", "Room inspector").replace("FIXED VIEWPOINT", label)
     for key, data in zip(("VERTICES", "NORMALS", "TRIANGLES"), read_obj(source)):
         page = page.replace("@" + key + "@", base64.b64encode(data.tobytes()).decode("ascii"))
     with output.open("x", encoding="utf-8") as out:

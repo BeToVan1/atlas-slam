@@ -66,8 +66,10 @@ def read_diagnostics(pipe, messages, status):
             messages.append(line)
 
 
-def stream_map(recording, stop, updates, max_depth=None, min_frames=1, subpixel=None, status=None, icp_cm=4, confirm_window=None, history=None):
+def stream_map(recording, stop, updates, max_depth=None, min_frames=1, subpixel=None, status=None, icp_cm=4, confirm_window=None, history=None, room=None):
     command = [TRACKER, "--live", "--viewer"]
+    if room:
+        command.extend(["--room", room])
     if icp_cm != 4:
         command.extend(["--icp-voxel", str(icp_cm / 100)])
     if subpixel is not None:
@@ -159,10 +161,12 @@ class MapScene(Scene):
 
 
 class LiveMap(QWidget):
-    def __init__(self, recording=None, max_depth=None, min_frames=1, subpixel=None, icp_cm=4, confirm_window=None):
+    def __init__(self, recording=None, max_depth=None, min_frames=1, subpixel=None, icp_cm=4, confirm_window=None, room=None):
         super().__init__()
         self.snapshot = bool(recording and Path(recording).suffix.lower() == ".ply")
         self.setWindowTitle("ATLAS  /  " + (Path(recording).name if self.snapshot else "Live mapping"))
+        if room:
+            self.setWindowTitle("ATLAS  /  Recording room  /  Esc to build mesh")
         self.cloud = np.empty((0, 3))
         self.neighbors = None
         self.resize(1120, 760)
@@ -266,7 +270,7 @@ class LiveMap(QWidget):
             return
         self.history = TrackingLog()
         self.worker = ThreadPoolExecutor(max_workers=1)
-        self.task = self.worker.submit(stream_map, recording, self.stop, self.updates, max_depth, min_frames, subpixel, self.status, icp_cm, confirm_window, self.history)
+        self.task = self.worker.submit(stream_map, recording, self.stop, self.updates, max_depth, min_frames, subpixel, self.status, icp_cm, confirm_window, self.history, room)
         self.timer.timeout.connect(self.advance)
         self.timer.start(16)
 
@@ -356,6 +360,7 @@ class LiveMap(QWidget):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("recording", nargs="?")
+    parser.add_argument("--room", type=Path, help="Save accepted views for offline mesh reconstruction")
     parser.add_argument("--max-depth", type=float, help="Maximum forward depth added to the map in meters")
     parser.add_argument("--confirm-window", type=int, help="Require confirmations within this many accepted frames (1-64)")
     parser.add_argument("--min-frames", type=int, default=1, help="Distinct accepted frames required per voxel")
@@ -364,6 +369,8 @@ if __name__ == "__main__":
                         help="Tracking voxel size in cm. The map stays at 5 cm.")
     args = parser.parse_args()
     snapshot = args.recording and Path(args.recording).suffix.lower() == ".ply"
+    if args.room and (snapshot or args.room.exists() or args.room.suffix != ".room"):
+        parser.error("--room needs a new .room path and a depth source")
     if snapshot and (args.max_depth is not None or args.min_frames != 1 or args.icp_cm != 4 or args.confirm_window is not None):
         parser.error("Capture and tracker settings do not apply to saved PLY maps.")
     if args.recording and args.subpixel is not None:
@@ -378,8 +385,12 @@ if __name__ == "__main__":
         parser.error("Build atlas_track in build/live with Open3D and DepthAI enabled in Release.")
     app = QApplication([])
     try:
-        viewer = LiveMap(args.recording, args.max_depth, args.min_frames, args.subpixel, args.icp_cm, args.confirm_window)
+        viewer = LiveMap(args.recording, args.max_depth, args.min_frames, args.subpixel, args.icp_cm, args.confirm_window, args.room)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     viewer.show()
-    raise SystemExit(app.exec())
+    status = app.exec()
+    if args.room:
+        # Join capture before the parent starts reading the depth file.
+        viewer.task.result()
+    raise SystemExit(status)

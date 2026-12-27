@@ -1,6 +1,7 @@
 #include "voxel_map.hpp"
 #include <filesystem>
 #include "tracker3d.hpp"
+#include "room_scan.hpp"
 #include "rotation3d.hpp"
 #include "recording.hpp"
 #include "capture_stream.hpp"
@@ -56,11 +57,12 @@ int main(int argc, char** argv) try {
     int minFrames = 0, confirmWindow = 0;
     std::string subpixel;
     double width = 0.10, icpVoxel = 0, maxDepth = 0;
-    std::string input, output;
-    const char* usage = "Usage: atlas_track [--live --viewer [--max-depth meters] [--min-frames N] [--confirm-window N] [--subpixel off|3]] [--timing] [--stationary-replay] [--icp-voxel meters] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
+    std::string input, output, roomPath;
+    const char* usage = "Usage: atlas_track [--room scan.room] [--live --viewer [--max-depth meters] [--min-frames N] [--confirm-window N] [--subpixel off|3]] [--timing] [--stationary-replay] [--icp-voxel meters] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--live") live = true;
+        else if (arg == "--room" && i + 1 < argc && roomPath.empty()) roomPath = argv[++i];
         else if (arg == "--viewer") viewer = true;
         else if (arg == "--stationary-replay") stationaryReplay = true;
         else if (arg == "--timing") timing = true;
@@ -145,6 +147,8 @@ int main(int argc, char** argv) try {
     // Existing recordings contain depth only, so preserve their original tracking path.
     const bool liveOak = live && input.empty();
     const bool keyframes = liveOak || stationaryReplay;
+    std::unique_ptr<atlas::RoomScan> room;
+    if (!roomPath.empty()) room = std::make_unique<atlas::RoomScan>(roomPath);
     atlas::LiveRotation rotation;
     atlas::Tracker3D tracker(icpVoxel, atlas::YawMode::InitialGuess,
         keyframes ? atlas::ReferenceMode::Keyframe : atlas::ReferenceMode::PreviousFrame,
@@ -178,6 +182,10 @@ int main(int argc, char** argv) try {
             }
         }
         ++count;
+        if (room && result.accepted() && !room->sample(*frame, result.pose)) {
+            std::cerr << "Room scan reached 600 saved views. Close the viewer to reconstruct.\n";
+            break;
+        }
         if (map) map->integrate(result, tracker.lastScan());
         if (viewer) {
             sendFrame(frame->sequence, result, tracker.lastScan(), map.get());

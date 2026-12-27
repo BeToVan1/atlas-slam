@@ -20,7 +20,7 @@ footer{border-top:1px solid #213748;font-size:13px;justify-content:space-between
 </style></head>
 <body><header><strong>ATLAS</strong><h1>Surface inspector</h1>
 <nav><button aria-pressed="true" id="solid">Surface</button><button aria-pressed="false" id="points">Points</button>
-<button id="reset">Reset view</button></nav></header>
+<button id="inside" hidden aria-pressed="true">Cutaway</button><button id="reset">Reset view</button></nav></header>
 <main><canvas aria-label="Interactive 3D depth mesh" tabindex="0"></canvas>
 <aside><small>FIXED VIEWPOINT</small><div id="info"></div></aside><div id="err"></div></main>
 <footer><span>Drag to orbit &nbsp; / &nbsp; Scroll to zoom &nbsp; / &nbsp; Arrow keys to rotate</span>
@@ -40,7 +40,15 @@ function start(){
  for(let i=0;i<pos.length;i++){const j=i%3;lo[j]=Math.min(lo[j],pos[i]);hi[j]=Math.max(hi[j],pos[i])}
  const size=Math.max(...hi.map((v,i)=>v-lo[i]));
  for(let i=0;i<pos.length;i++)pos[i]=(pos[i]-(hi[i%3]+lo[i%3])/2)/size;
- let yaw,pitch,zoom,dots=false,drag;
+ const room=@ROOM@;
+ let yaw,pitch,zoom,dots=false,drag,inside=room;
+ // The inside faces point into the room. Hide the backs of walls and ceiling
+ // so we can see the furniture from outside without cutting the saved mesh.
+ if(room){
+  const button=byId('inside');
+  button.hidden=false;
+  button.onclick=()=>{inside=!inside;button.setAttribute('aria-pressed',String(inside));draw()};
+ }
  function gpu(){
  const program=gl.createProgram();
  function shader(type,src){
@@ -92,6 +100,7 @@ function start(){
   gl.viewport(0,0,w,h);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   gl.uniform2f(uni('angles'),yaw,pitch); gl.uniform2f(uni('scale'),d/w,d/h);
   gl.uniform1f(uni('diameter'),Math.max(2,d/480));
+  if(inside)gl.enable(gl.CULL_FACE);else gl.disable(gl.CULL_FACE);
   if(dots)gl.drawArrays(gl.POINTS,0,pos.length/3);
   else gl.drawElements(gl.TRIANGLES,idx.length,gl.UNSIGNED_INT,0);
  }
@@ -129,7 +138,7 @@ function start(){
     const A=3*idx[i],B=3*idx[i+1],C=3*idx[i+2];
     const x0=xyz[A],y0=xyz[A+1],x1=xyz[B],y1=xyz[B+1],x2=xyz[C],y2=xyz[C+1];
     const det=(y1-y2)*(x0-x2)+(x2-x1)*(y0-y2);
-    if(Math.abs(det)<1e-7)continue;
+    if(Math.abs(det)<1e-7||(inside&&det>0))continue;
     const left=Math.max(0,Math.ceil(Math.min(x0,x1,x2))),right=Math.min(w-1,Math.max(x0,x1,x2));
     const top=Math.max(0,Math.ceil(Math.min(y0,y1,y2))),bottom=Math.min(h-1,Math.max(y0,y1,y2));
     for(let y=top;y<=bottom;y++)for(let x=left;x<=right;x++){
@@ -144,7 +153,7 @@ function start(){
   }
  }
  const draw=gl?gpu():software();
- function reset(){yaw=.19;pitch=-.08;zoom=1.86;draw()}
+ function reset(){yaw=room ? .48 : .19;pitch=room ? .64 : -.08;zoom=room ? 1.65 : 1.86;draw()}
  function mode(value){dots=value;byId('solid').setAttribute('aria-pressed',!value);byId('points').setAttribute('aria-pressed',value);draw()}
  byId('points').onclick=()=>mode(true);byId('solid').onclick=()=>mode(false);byId('reset').onclick=reset;
  canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=e};
