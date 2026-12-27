@@ -18,6 +18,8 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--demo", action="store_true", help="Use the simulated room and known poses")
     source.add_argument("--rebuild", type=Path, help="Reconstruct an existing .room recording")
+    parser.add_argument("--consensus", action="store_true",
+                        help="Check depth against neighboring views before fusing overlapping scans")
     parser.add_argument("--no-open", action="store_true")
     args = parser.parse_args()
     folder = ROOT / "recordings"
@@ -38,7 +40,10 @@ def main():
                         "--max-depth", "4", "--min-frames", "3", "--confirm-window", "5"],
                        check=True, env=env)
     obj, html = base.with_suffix(".obj"), base.with_suffix(".html")
-    subprocess.run([tool, scan, obj], check=True, env=env)
+    command = [tool, scan, obj]
+    if args.consensus:
+        command.append("--consensus")
+    subprocess.run(command, check=True, env=env)
     with scan.open("rb") as f:
         simulated = f.read(4) == b"ATS1"
     export(obj, html, room=True, simulated=simulated)

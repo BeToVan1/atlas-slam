@@ -53,6 +53,42 @@ class RoomTests(unittest.TestCase):
         self.assertIn("const room=true", page)
         self.assertNotEqual(self.run_tool(ROOM, self.scan, self.obj).returncode, 0)
 
+    def test_consensus_uses_camera_motion_and_ignores_one_bad_view(self):
+        # A fixed wall at Z=1.6. Forward motion changes the measured depth
+        # by more than the matching tolerance. Comparing pixel values alone fails.
+        with self.scan.open("wb") as f:
+            f.write(struct.pack("<4sii4d", b"ATR1", 160, 120, 145, 145, 79.5, 59.5))
+            for seq in range(15):  # Exercise the sliding window and final flush.
+                pose = np.eye(3, 4)
+                pose[2, 3] = .16 * (seq % 5)
+                f.write(struct.pack("<Q12d", seq, *pose.ravel()))
+                depth = np.full((120, 160), 1600 - 160*(seq % 5), dtype="<u2")
+                depth[::2] = 0  # Stereo dropout stripes.
+                if seq == 7:
+                    depth.fill(500)
+                f.write(depth.tobytes())
+        result = self.run_tool(ROOM, self.scan, self.obj, "--consensus")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"15 views,", result.stdout)
+        xyz, _, _ = read_obj(self.obj)
+        self.assertGreater(len(xyz), 500)
+        np.testing.assert_allclose(xyz[:, 2], -1.6, atol=.01)
+
+    def test_consensus_leaves_unknown_space_empty(self):
+        with self.scan.open("wb") as f:
+            f.write(struct.pack("<4sii4d", b"ATR1", 160, 120, 145, 145, 79.5, 59.5))
+            for seq in range(3):
+                f.write(struct.pack("<Q12d", seq, *np.eye(3, 4).ravel()))
+                depth = np.full((120, 160), 1500, dtype="<u2")
+                depth[:, 60:100] = 0
+                f.write(depth.tobytes())
+        result = self.run_tool(ROOM, self.scan, self.obj, "--consensus")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        xyz, _, faces = read_obj(self.obj)
+        self.assertTrue((xyz[:, 0] < -.2).any() and (xyz[:, 0] > .2).any())
+        self.assertGreater(np.abs(xyz[:, 0]).min(), .15)
+        self.assertLess(np.ptp(xyz[faces, 0], axis=1).max(), .15)
+
     def test_tracker_capture(self):
         clip = self.scan.with_suffix(".atlas")
         with clip.open("wb") as f:

@@ -1,4 +1,5 @@
 #include "room_scan.hpp"
+#include "depth_consensus.hpp"
 #include "simulated_camera.hpp"
 #include <open3d/camera/PinholeCameraIntrinsic.h>
 #include <open3d/geometry/RGBDImage.h>
@@ -71,7 +72,7 @@ void filterDepth(const std::vector<std::uint16_t>& mm, o3::geometry::Image& dept
     }
 }
 
-void reconstruct(const std::string& path, const std::string& output) {
+void reconstruct(const std::string& path, const std::string& output, bool consensus) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open room capture");
     in.exceptions(std::ios::badbit | std::ios::failbit);
@@ -84,15 +85,40 @@ void reconstruct(const std::string& path, const std::string& output) {
     const double cx = read<double>(in), cy = read<double>(in);
     if (w < 3 || w > 4096 || h < 3 || h > 4096 || !(fx > 0 && fy > 0) ||
         !std::isfinite(fx+fy+cx+cy)) throw std::runtime_error("Invalid room calibration");
-    const o3::camera::PinholeCameraIntrinsic lens(w,h,fx,fy,cx,cy);
+    const int width = consensus ? w/4 : w, height = consensus ? h/4 : h;
+    if (width < 3 || height < 3) throw std::runtime_error("Depth image too small");
+    Intrinsics k{fx,fy,cx,cy};
+    if (consensus) k = atlas::reducedLens(k);
+    const o3::camera::PinholeCameraIntrinsic lens(width,height,k.fx,k.fy,k.cx,k.cy);
     o3::geometry::RGBDImage image;
-    image.depth_.Prepare(w,h,1,sizeof(float));
+    image.depth_.Prepare(width,height,1,sizeof(float));
     std::vector<std::uint16_t> mm(w*h);
     // Bounded 8 m cube, 3.125 cm cells, 10 cm signed distance truncation.
     fusion::UniformTSDFVolume volume(8., 256, .10, fusion::TSDFVolumeColorType::NoColor,
                                      Eigen::Vector3d(-4,-4,-4));
     int count = 0;
-    std::uint64_t last = 0;
+    std::uint64_t raw = 0, fused = 0, last = 0;
+    auto integrate = [&](const Pose3D& pose) {
+        const auto* depth = image.depth_.PointerAs<float>();
+        fused += std::count_if(depth, depth+width*height, [](float z) { return z > 0; });
+        // Open3D expects world-to-camera with Y down. OBJ uses negative Z forward.
+        Eigen::Matrix4d extrinsic = pose.inverse().matrix();
+        extrinsic.row(1) *= -1;
+        extrinsic.col(2) *= -1;
+        volume.Integrate(image, lens, extrinsic);
+        if (++count % 20 == 0) std::cout << "Fused " << count << " views" << std::endl;
+    };
+
+    // Use up to six views on each side, keeping at most 13 reduced images.
+    std::deque<atlas::DepthView> views;
+    constexpr int radius = 6;
+    int next = 0;
+    auto integrateNext = [&] {
+        atlas::confirmDepth(views, next, width, height, k, image.depth_.PointerAs<float>());
+        integrate(views[next].pose);
+        if (next == radius) views.pop_front();
+        else ++next;
+    };
     while (in.peek() != EOF) {
         const auto seq = read<std::uint64_t>(in);
         if (count && seq <= last) throw std::runtime_error("Out-of-order room frames");
@@ -103,17 +129,19 @@ void reconstruct(const std::string& path, const std::string& output) {
         if (!pose.matrix().allFinite() || !pose.linear().isUnitary(1e-5) ||
             pose.linear().determinant() < 0) throw std::runtime_error("Invalid camera pose");
         in.read(reinterpret_cast<char*>(mm.data()), mm.size()*sizeof(mm[0]));
-        filterDepth(mm, image.depth_);
-        // Open3D needs world-to-camera with image Y down. Store the mesh
-        // Y up, looking toward -Z, matching the ATLAS surface viewer.
-        Eigen::Matrix4d extrinsic = pose.inverse().matrix();
-        extrinsic.row(1) *= -1;
-        extrinsic.col(2) *= -1;
-        volume.Integrate(image, lens, extrinsic);
-        if (++count % 20 == 0)
-            std::cout << "Fused " << count << " views through frame " << seq << std::endl;
+        raw += std::count_if(mm.begin(), mm.end(), [](int z) { return z >= 250 && z <= 4000; });
+        if (consensus) {
+            views.push_back({pose, atlas::patchDepth(mm,w,h)});
+            if (int(views.size()) > next+radius) integrateNext();
+        } else {
+            filterDepth(mm, image.depth_);
+            integrate(pose);
+        }
     }
+    while (next < int(views.size())) integrateNext();
     if (count < 3) throw std::runtime_error("Need at least three accepted views");
+    std::cout << "In-range pixels: " << 100.*raw/count/w/h << "%, fusion grid: "
+              << width << "x" << height << ", valid cells: " << 100.*fused/count/width/height << "%\n";
     auto mesh = volume.ExtractTriangleMesh();
     if (mesh->triangles_.empty()) throw std::runtime_error("No depth surfaces found");
     const auto [labels, counts, areas] = mesh->ClusterConnectedTriangles();
@@ -133,13 +161,15 @@ void reconstruct(const std::string& path, const std::string& output) {
 }
 
 int main(int argc, char** argv) try {
-    if (argc != 3) throw std::invalid_argument("Usage: atlas_room scan.room model.obj | --demo scan.room");
+    const bool consensus = argc == 4 && std::string(argv[3]) == "--consensus";
+    if (argc != 3 && (!consensus || std::string(argv[1]) == "--demo"))
+        throw std::invalid_argument("Usage: atlas_room scan.room model.obj [--consensus] | --demo scan.room");
     if (std::string(argv[1]) == "--demo") simulate(argv[2]);
     else {
         const std::filesystem::path out(argv[2]);
         if (out.extension() != ".obj" || std::filesystem::exists(out))
             throw std::invalid_argument("Choose a new .obj path");
-        reconstruct(argv[1],argv[2]);
+        reconstruct(argv[1],argv[2],consensus);
     }
 } catch (const std::ios_base::failure&) {
     std::cerr << "Incomplete room capture or I/O error\n";
