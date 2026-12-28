@@ -1,4 +1,5 @@
 #include "room_scan.hpp"
+#include "stationary_check.hpp"
 #ifdef ATLAS_WITH_PANORAMA
 #include "panorama.hpp"
 #endif
@@ -144,14 +145,18 @@ struct FirstView {
 };
 
 void writeMesh(std::shared_ptr<o3::geometry::TriangleMesh> mesh, const std::string& output,
-               int count, std::size_t minTriangles, const FirstView& first) {
+               int count, std::size_t minTriangles, const FirstView& first,
+               const atlas::StationaryCheck* trial = nullptr) {
     if (mesh->triangles_.empty()) throw std::runtime_error("No depth surfaces found");
+    const auto name = std::filesystem::path(output).stem().string();
+    if (trial) trial->scoreMesh(name + "_before_cleanup", *mesh);
     const auto [labels, counts, areas] = mesh->ClusterConnectedTriangles();
     std::vector<bool> discard;
     for (int label : labels) discard.push_back(counts[label] < minTriangles);
     mesh->RemoveTrianglesByMask(discard);
     mesh->RemoveUnreferencedVertices();
     if (mesh->triangles_.empty()) throw std::runtime_error("No connected room surfaces");
+    if (trial) trial->scoreMesh(name + "_after_pruning", *mesh);
     mesh = mesh->FilterSmoothTaubin(4);
     mesh->ComputeVertexNormals();
     mesh->triangle_normals_.clear();
@@ -164,11 +169,13 @@ void writeMesh(std::shared_ptr<o3::geometry::TriangleMesh> mesh, const std::stri
         [&](const auto& v) { return !first.contains(v); });
     std::cout << "Vertices outside first camera field of view: " << outside << "/"
               << vertices.size() << " (" << 100. * outside / vertices.size() << "%)\n";
+    if (trial) trial->scoreMesh(name, *mesh);
 }
 
 enum class FusionMode { Standard, Consensus, PreserveNear, Panorama };
 
-void reconstruct(const std::string& path, const std::string& output, FusionMode mode, bool pivot, bool fine) {
+void reconstruct(const std::string& path, const std::string& output, FusionMode mode,
+                 bool pivot, bool fine, const atlas::StationaryCheck* trial = nullptr) {
     const bool consensus = mode == FusionMode::Consensus || mode == FusionMode::PreserveNear;
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open room capture");
@@ -286,13 +293,25 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     // A fixed surface area produces roughly scale^2 times as many triangles.
     const double scale = double(resolution) / defaultResolution;
     const auto minTriangles = static_cast<std::size_t>(std::lround(80 * scale * scale));
-    writeMesh(mesh, output, count, minTriangles, first);
+    writeMesh(mesh, output, count, minTriangles, first, trial);
 }
 }
 
 int main(int argc, char** argv) try {
     FusionMode mode = FusionMode::Standard;
-    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--panorama] [--pivot] [--fine] | --demo scan.room";
+    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--panorama] [--pivot] [--fine] | --demo scan.room | --stationary-check clip.atlas new_folder";
+    if (argc >= 2 && std::string(argv[1]) == "--stationary-check") {
+        if (argc != 4) throw std::invalid_argument(usage);
+        const std::filesystem::path folder(argv[3]);
+        const auto trial = atlas::prepareStationaryCheck(argv[2], folder);
+        trial.scoreMedian();
+        for (const std::string name : {"fixed", "icp"}) {
+            // Keep the 2 cm volume and foreground filter identical in both runs.
+            reconstruct((folder/(name+".room")).string(), (folder/(name+".obj")).string(),
+                        FusionMode::PreserveNear, false, true, &trial);
+        }
+        return 0;
+    }
     if (argc < 3 || (std::string(argv[1]) == "--demo" && argc != 3))
         throw std::invalid_argument(usage);
     bool pivot = false;

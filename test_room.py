@@ -27,6 +27,41 @@ class RoomTests(unittest.TestCase):
         return subprocess.run(command, capture_output=True, timeout=40,
                               env=dict(os.environ, OMP_NUM_THREADS="4"))
 
+    def test_stationary_check_uses_matching_frames_and_scores_only_holdout(self):
+        clip = self.scan.with_suffix(".atlas")
+        folder = self.scan.parent / "trial"
+        y, x = np.indices((80, 120))
+        # Front wall, side wall and floor constrain the camera pose.
+        wall = np.minimum(1.25, 100 * .42 / np.maximum(59.5-x, 1))
+        wall = np.minimum(wall, 100 * .32 / np.maximum(y-39.5, 1))
+        with clip.open("wb") as f:
+            f.write(b"ATLAS01\0")
+            for i in range(10):
+                f.write(struct.pack("<cQii4d", b"F", i, 120, 80, 100, 100, 59.5, 39.5))
+                depth = wall.copy()
+                if i == 1:
+                    depth.fill(0)  # Rejected in both reconstructions.
+                if i in (4, 9):
+                    depth.fill(0)
+                    # One correct reading and one deliberate error per pixel.
+                    depth[23:38, 58:100] = 1.25 if i == 4 else 3.
+                f.write(depth.astype("<f8").tobytes())
+            f.write(b"E")
+        result = self.run_tool(ROOM, "--stationary-check", clip, folder)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Used 7/8 training frames, held out 2", result.stdout)
+        self.assertIn(b"median: samples=1260 coverage=100% within_10cm=50%", result.stdout)
+        for name in ("fixed", "icp"):
+            data = (folder / (name + ".room")).read_bytes()
+            stride = 104 + 120*80*2
+            ids = [struct.unpack_from("<Q", data, i)[0] for i in range(44, len(data), stride)]
+            self.assertEqual(ids, [0, 2, 3, 5, 6, 7, 8])
+            for stage in (name + "_before_cleanup", name + "_after_pruning", name):
+                self.assertIn((stage + ": samples=1260 coverage=100% within_10cm=50%").encode(),
+                              result.stdout)
+        # Never overwrite a previous result.
+        self.assertNotEqual(self.run_tool(ROOM, "--stationary-check", clip, folder).returncode, 0)
+
     def test_two_walls(self):
         # Facing +Z at the origin, then facing +X at x=.4 and y=.25.
         right = np.array([[0, 0, 1, .4], [0, 1, 0, .25], [-1, 0, 0, 0]])
