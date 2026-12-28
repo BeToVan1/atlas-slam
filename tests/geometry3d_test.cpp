@@ -1,5 +1,6 @@
 #include "geometry3d.hpp"
 #include "geometry.hpp"
+#include "reproject.hpp"
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -54,6 +55,33 @@ int main() try {
     if (cloud.points_.size() != 2 || cloud.VoxelDownSample(.10)->points_.size() != 1)
         throw std::runtime_error("Unexpected valid point or voxel count");
     check(cloud.points_[0], {-.02,.02,2});
+
+    DepthFrame f{0,5,3,{4,4,2,1},std::vector<double>(15)};
+    f.meters[7] = 2;
+    if (atlas::reprojectDepth(f, atlas::Pose3D::Identity()) != f.meters)
+        throw std::runtime_error("Identity must preserve the depth grid");
+    // One meter right and up, two meters forward. The new Z is 4,
+    // so each lateral meter amounts to one pixel in the reference view.
+    std::vector<double> expected(15);
+    expected[3] = 4;
+    if (atlas::reprojectDepth(f, cameraPose({1,1,2},0,0,0)) != expected)
+        throw std::runtime_error("Incorrect reference pixel or forward depth");
+    expected[3] = 0;
+    for (const auto& shift : {Vector3d(2,0,0), Vector3d(0,0,-3), Vector3d(0,0,-2)})
+        if (atlas::reprojectDepth(f, cameraPose(shift,0,0,0)) != expected)
+            throw std::runtime_error("Point behind camera or outside image survived");
+    f.meters[7] = 0;
+    f.meters[8] = 1;
+    expected[2] = 1;
+    if (atlas::reprojectDepth(f, cameraPose(zero,0,0,90)) != expected)
+        throw std::runtime_error("Roll must move the right-hand sample up");
+    // Both pixels project to column 3. The second point hides the first.
+    f.meters[8] = 2;
+    f.meters[9] = 1;
+    expected[2] = 0;
+    expected[8] = 2;
+    if (atlas::reprojectDepth(f, cameraPose({0,0,1},0,0,0)) != expected)
+        throw std::runtime_error("Nearest depth must win");
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

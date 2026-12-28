@@ -1,5 +1,7 @@
 #include "recording.hpp"
 #include "geometry.hpp"
+#include "reproject.hpp"
+#include "tracker3d.hpp"
 #include <open3d/geometry/TriangleMesh.h>
 #include <open3d/io/TriangleMeshIO.h>
 #include <algorithm>
@@ -7,6 +9,8 @@
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -17,7 +21,33 @@ struct Crop {
     double nearM, farM;
 };
 
-// Fixed camera only. A pixel must repeatedly measure the same surface.
+// Use the entire image for tracking, even if the requested crop is small.
+// The crop stays in frame one's coordinates, so we require that exact anchor.
+void alignFrames(std::vector<DepthFrame>& frames) {
+    // Only ICP is downsampled. Reproject all original pixels for thin details.
+    constexpr double icpVoxelMeters = .03;
+    atlas::Tracker3D tracker(icpVoxelMeters, atlas::YawMode::InitialGuess, atlas::ReferenceMode::Keyframe);
+    std::vector<DepthFrame> aligned;
+    for (auto& frame : frames) {
+        // .atlas stores depth only. Let ICP estimate both rotation and translation.
+        const auto estimate = tracker.update(frame);
+        if (!estimate.accepted()) {
+            if (aligned.empty())
+                throw std::runtime_error("Cannot anchor alignment to first frame: " +
+                                         std::string(estimate.rejection));
+            if (estimate.state == atlas::TrackingState::RestartRequired) break;
+            continue;
+        }
+        if (!aligned.empty())
+            frame.meters = atlas::reprojectDepth(frame, estimate.pose);
+        aligned.push_back(std::move(frame));
+    }
+    std::cout << "Aligned " << aligned.size() << "/" << frames.size() << " frames to frame 1.\n";
+    if (aligned.size() < 3) throw std::runtime_error("Need at least three tracked frames.");
+    frames = std::move(aligned);
+}
+
+// Fixed or reprojected views. A pixel must repeatedly measure the same surface.
 // Reject unstable rays before applying the depth crop so rare outliers
 // cannot become the foreground just because the background is far away.
 std::vector<float> consensus(const std::vector<DepthFrame>& frames, Crop crop) {
@@ -123,7 +153,8 @@ std::shared_ptr<o3::geometry::TriangleMesh> reconstruct(const std::vector<DepthF
 }
 
 int main(int argc, char** argv) try {
-    if (argc != 9) throw std::invalid_argument("Usage: atlas_surface fixed.atlas output.obj left top right bottom near_m far_m");
+    const bool align = argc == 10 && std::string(argv[9]) == "--align";
+    if (argc != 9 && !align) throw std::invalid_argument("Usage: atlas_surface clip.atlas output.obj left top right bottom near_m far_m [--align]");
     const std::filesystem::path out(argv[2]);
     if (out.extension() != ".obj" || std::filesystem::exists(out))
         throw std::invalid_argument("Choose a new .obj file.");
@@ -134,7 +165,7 @@ int main(int argc, char** argv) try {
     std::vector<DepthFrame> frames;
     while (auto next = source.capture()) {
         if ((frames.size()+1)*next->meters.size() > 16000000 || frames.size() >= 120)
-            throw std::runtime_error("Use a short stationary clip.");
+            throw std::runtime_error("Use a shorter clip.");
         if (!frames.empty()) {
             const auto& f = frames.front();
             const auto& a = f.intrinsics;
@@ -150,6 +181,7 @@ int main(int argc, char** argv) try {
     if (crop.left < 0 || crop.top < 0 || crop.right > frames[0].width || crop.bottom > frames[0].height ||
         crop.left >= crop.right || crop.top >= crop.bottom || !(crop.nearM >= .1 && crop.nearM < crop.farM && crop.farM <= 5))
         throw std::invalid_argument("Invalid pixel crop or depth range (0.1 to 5 m).");
+    if (align) alignFrames(frames);
     auto mesh = reconstruct(frames, crop);
     if (!o3::io::WriteTriangleMesh(out.string(), *mesh, false, false, true, false, false))
         throw std::runtime_error("Mesh export failed.");
