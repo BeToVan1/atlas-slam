@@ -20,6 +20,8 @@ def main():
     source.add_argument("--rebuild", type=Path, help="Reconstruct an existing .room recording")
     parser.add_argument("--pivot", action="store_true",
                         help="For turns in place only. Fix position during reconstruction and retain rotation.")
+    parser.add_argument("--panorama", action="store_true",
+                        help="For --pivot scans, mesh the median distance along each direction directly")
     parser.add_argument("--preserve-near", action="store_true",
                         help="Use consensus and weaken free-space updates to retain nearby surfaces")
     parser.add_argument("--consensus", action="store_true",
@@ -30,6 +32,8 @@ def main():
     args = parser.parse_args()
     if args.pivot and args.demo:
         parser.error("The demo camera moves between positions. Use --pivot only for turns in place.")
+    if args.panorama and (not args.pivot or args.fine or args.consensus or args.preserve_near):
+        parser.error("Use --panorama with --pivot alone, without TSDF options")
     folder = ROOT / "recordings"
     folder.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
@@ -59,6 +63,8 @@ def main():
         command.append("--consensus")
     if args.pivot:
         command.append("--pivot")
+    if args.panorama:
+        command.append("--panorama")
     if args.fine:
         command.append("--fine")
     subprocess.run(command, check=True, env=env)

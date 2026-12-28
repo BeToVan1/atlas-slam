@@ -171,6 +171,38 @@ class RoomTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             camera_path(self.scan)
 
+    def test_panorama_aligns_rotations_and_keeps_depth_edges(self):
+        # Three different headings see two planes. The fourth view is an outlier.
+        y, x = np.indices((80, 120))
+        rays = np.stack([(x-59.5)/100, (39.5-y)/100, np.ones_like(x)], axis=-1)
+        with self.scan.open("wb") as f:
+            f.write(struct.pack("<4sii4d", b"ATR1", 120, 80, 100, 100, 59.5, 39.5))
+            for seq, angle in enumerate(np.radians([-6, 0, 6, 0])):
+                c, s = np.cos(angle), np.sin(angle)
+                pose = np.array([[c, 0, s, .1*seq], [0, 1, 0, 0], [-s, 0, c, 0]])
+                world = rays @ pose[:, :3].T
+                depth = np.where(world[..., 0] < 0, 1000, 1800) / world[..., 2]
+                depth[world[..., 1] > .18] = 0
+                if seq == 3:
+                    depth.fill(500)
+                f.write(struct.pack("<Q12d", seq, *pose.ravel()))
+                f.write(depth.round().astype("<u2").tobytes())
+        for flags in [[], ["--pivot", "--fine"], ["--pivot", "--preserve-near"]]:
+            result = self.run_tool(ROOM, self.scan, self.obj, "--panorama", *flags)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(self.obj.exists())
+        result = self.run_tool(ROOM, self.scan, self.obj, "--panorama", "--pivot")
+        if b"Rebuild atlas_room with OpenCV" in result.stderr:
+            self.skipTest("Panorama requires OpenCV")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        xyz, _, faces = read_obj(self.obj)
+        for left, distance in [(True, 1.), (False, 1.8)]:
+            plane = xyz[xyz[:, 0] < -.05] if left else xyz[xyz[:, 0] > .05]
+            self.assertGreater(len(plane), 100)
+            np.testing.assert_allclose(plane[:, 2], -distance, atol=.025)
+        self.assertLess(np.ptp(xyz[faces, 2], axis=1).max(), .1)
+        self.assertLess(np.max(xyz[:, 1]/-xyz[:, 2]), .20)
+
     def test_tracker_capture(self):
         clip = self.scan.with_suffix(".atlas")
         with clip.open("wb") as f:

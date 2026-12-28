@@ -1,4 +1,7 @@
 #include "room_scan.hpp"
+#ifdef ATLAS_WITH_PANORAMA
+#include "panorama.hpp"
+#endif
 #include "depth_consensus.hpp"
 #include "simulated_camera.hpp"
 #include <open3d/camera/PinholeCameraIntrinsic.h>
@@ -121,10 +124,28 @@ void integrateForeground(fusion::UniformTSDFVolume& volume, const Eigen::Matrix4
     }
 }
 
-enum class FusionMode { Standard, Consensus, PreserveNear };
+void writeMesh(std::shared_ptr<o3::geometry::TriangleMesh> mesh, const std::string& output,
+               int count, std::size_t minTriangles) {
+    if (mesh->triangles_.empty()) throw std::runtime_error("No depth surfaces found");
+    const auto [labels, counts, areas] = mesh->ClusterConnectedTriangles();
+    std::vector<bool> discard;
+    for (int label : labels) discard.push_back(counts[label] < minTriangles);
+    mesh->RemoveTrianglesByMask(discard);
+    mesh->RemoveUnreferencedVertices();
+    if (mesh->triangles_.empty()) throw std::runtime_error("No connected room surfaces");
+    mesh = mesh->FilterSmoothTaubin(4);
+    mesh->ComputeVertexNormals();
+    mesh->triangle_normals_.clear();
+    if (!o3::io::WriteTriangleMesh(output, *mesh, false, false, true, false, false))
+        throw std::runtime_error("Room mesh export failed");
+    std::cout << count << " views, " << mesh->triangles_.size() << " triangles. Extents (m): "
+              << (mesh->GetMaxBound()-mesh->GetMinBound()).transpose() << '\n';
+}
+
+enum class FusionMode { Standard, Consensus, PreserveNear, Panorama };
 
 void reconstruct(const std::string& path, const std::string& output, FusionMode mode, bool pivot, bool fine) {
-    const bool consensus = mode != FusionMode::Standard;
+    const bool consensus = mode == FusionMode::Consensus || mode == FusionMode::PreserveNear;
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open room capture");
     in.exceptions(std::ios::badbit | std::ios::failbit);
@@ -141,11 +162,48 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     const int width = consensus ? w/4 : w, height = consensus ? h/4 : h;
     if (width < 3 || height < 3) throw std::runtime_error("Depth image too small");
     Intrinsics k{fx,fy,cx,cy};
+    std::vector<std::uint16_t> mm(w*h);
+    bool haveFrame = false;
+    std::uint64_t last = 0;
+    auto readFrame = [&]() -> Pose3D {
+        const auto seq = read<std::uint64_t>(in);
+        if (haveFrame && seq <= last) throw std::runtime_error("Out-of-order room frames");
+        last = seq;
+        Pose3D pose = Pose3D::Identity();
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 4; ++c) pose.matrix()(r,c) = read<double>(in);
+        if (!pose.matrix().allFinite() || !pose.linear().isUnitary(1e-5) ||
+            pose.linear().determinant() < 0) throw std::runtime_error("Invalid camera pose");
+        // A desk pivot approximates rotation around the optical center. Discard
+        // estimated translation before both the neighbor checks and TSDF fusion.
+        if (pivot) pose.translation().setZero();
+        in.read(reinterpret_cast<char*>(mm.data()), mm.size()*sizeof(mm[0]));
+        haveFrame = true;
+        return pose;
+    };
+
+    if (mode == FusionMode::Panorama) {
+#ifdef ATLAS_WITH_PANORAMA
+        std::vector<atlas::PivotView> frames;
+        constexpr std::size_t maxBytes = 512 * 1024 * 1024;
+        while (in.peek() != EOF) {
+            if (frames.size() >= 600 || (frames.size()+1)*mm.size()*sizeof(mm[0]) > maxBytes)
+                throw std::runtime_error("Use a shorter pivot scan (600 views and 512 MiB maximum)");
+            const auto pose = readFrame();
+            frames.push_back({pose.linear().transpose(), mm});
+        }
+        if (frames.size() < 3) throw std::runtime_error("Need at least three accepted views");
+        auto mesh = atlas::panoramaMesh(frames, w, h, k);
+        writeMesh(mesh, output, static_cast<int>(frames.size()), 100);
+        return;
+#else
+        throw std::runtime_error("Rebuild atlas_room with OpenCV for --panorama");
+#endif
+    }
     if (consensus) k = atlas::reducedLens(k);
     const o3::camera::PinholeCameraIntrinsic lens(width,height,k.fx,k.fy,k.cx,k.cy);
     o3::geometry::RGBDImage image;
     image.depth_.Prepare(width,height,1,sizeof(float));
-    std::vector<std::uint16_t> mm(w*h);
     // Same 8 m cube and 10 cm truncation band. Only the voxel spacing changes.
     constexpr int defaultResolution = 256;
     const int resolution = fine ? 400 : defaultResolution;
@@ -154,7 +212,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     fusion::UniformTSDFVolume volume(8., resolution, .10, fusion::TSDFVolumeColorType::NoColor,
                                      Eigen::Vector3d(-4,-4,-4));
     int count = 0;
-    std::uint64_t raw = 0, fused = 0, last = 0;
+    std::uint64_t raw = 0, fused = 0;
     auto integrate = [&](const Pose3D& pose) {
         const auto* depth = image.depth_.PointerAs<float>();
         fused += std::count_if(depth, depth+width*height, [](float z) { return z > 0; });
@@ -180,18 +238,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
         else ++next;
     };
     while (in.peek() != EOF) {
-        const auto seq = read<std::uint64_t>(in);
-        if (count && seq <= last) throw std::runtime_error("Out-of-order room frames");
-        last = seq;
-        Pose3D pose = Pose3D::Identity();
-        for (int r = 0; r < 3; ++r)
-            for (int c = 0; c < 4; ++c) pose.matrix()(r,c) = read<double>(in);
-        if (!pose.matrix().allFinite() || !pose.linear().isUnitary(1e-5) ||
-            pose.linear().determinant() < 0) throw std::runtime_error("Invalid camera pose");
-        // A desk pivot approximates rotation around the optical center. Discard
-        // estimated translation before both the neighbor checks and TSDF fusion.
-        if (pivot) pose.translation().setZero();
-        in.read(reinterpret_cast<char*>(mm.data()), mm.size()*sizeof(mm[0]));
+        const auto pose = readFrame();
         raw += std::count_if(mm.begin(), mm.end(), [](int z) { return z >= 250 && z <= 4000; });
         if (consensus) {
             views.push_back({pose, atlas::patchDepth(mm,w,h)});
@@ -206,29 +253,16 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     std::cout << "In-range pixels: " << 100.*raw/count/w/h << "%, fusion grid: "
               << width << "x" << height << ", valid cells: " << 100.*fused/count/width/height << "%\n";
     auto mesh = volume.ExtractTriangleMesh();
-    if (mesh->triangles_.empty()) throw std::runtime_error("No depth surfaces found");
-    const auto [labels, counts, areas] = mesh->ClusterConnectedTriangles();
-    std::vector<bool> discard;
     // A fixed surface area produces roughly scale^2 times as many triangles.
     const double scale = double(resolution) / defaultResolution;
     const auto minTriangles = static_cast<std::size_t>(std::lround(80 * scale * scale));
-    for (int label : labels) discard.push_back(counts[label] < minTriangles);
-    mesh->RemoveTrianglesByMask(discard);
-    mesh->RemoveUnreferencedVertices();
-    if (mesh->triangles_.empty()) throw std::runtime_error("No connected room surfaces");
-    mesh = mesh->FilterSmoothTaubin(4);
-    mesh->ComputeVertexNormals();
-    mesh->triangle_normals_.clear();
-    if (!o3::io::WriteTriangleMesh(output, *mesh, false, false, true, false, false))
-        throw std::runtime_error("Room mesh export failed");
-    std::cout << count << " views, " << mesh->triangles_.size() << " triangles. Extents (m): "
-              << (mesh->GetMaxBound()-mesh->GetMinBound()).transpose() << '\n';
+    writeMesh(mesh, output, count, minTriangles);
 }
 }
 
 int main(int argc, char** argv) try {
     FusionMode mode = FusionMode::Standard;
-    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near] [--pivot] [--fine] | --demo scan.room";
+    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--panorama] [--pivot] [--fine] | --demo scan.room";
     if (argc < 3 || (std::string(argv[1]) == "--demo" && argc != 3))
         throw std::invalid_argument(usage);
     bool pivot = false;
@@ -237,10 +271,13 @@ int main(int argc, char** argv) try {
         const std::string flag(argv[i]);
         if (flag == "--pivot" && !pivot) pivot = true;
         else if (flag == "--fine" && !fine) fine = true;
+        else if (flag == "--panorama" && mode == FusionMode::Standard) mode = FusionMode::Panorama;
         else if (flag == "--consensus" && mode == FusionMode::Standard) mode = FusionMode::Consensus;
         else if (flag == "--preserve-near" && mode == FusionMode::Standard) mode = FusionMode::PreserveNear;
         else throw std::invalid_argument(usage);
     }
+    if (mode == FusionMode::Panorama && (!pivot || fine))
+        throw std::invalid_argument("Use --panorama with --pivot and without --fine");
     if (std::string(argv[1]) == "--demo") simulate(argv[2]);
     else {
         const std::filesystem::path out(argv[2]);
