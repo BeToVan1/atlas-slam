@@ -124,8 +124,27 @@ void integrateForeground(fusion::UniformTSDFVolume& volume, const Eigen::Matrix4
     }
 }
 
+// Measure how far the mesh extends beyond the initial image. A point inside
+// the image may still have been occluded or missing in the first depth frame.
+struct FirstView {
+    int width, height;
+    Intrinsics lens;
+    Pose3D worldToCamera = Pose3D::Identity();
+
+    bool contains(const Eigen::Vector3d& vertex) const {
+        // OBJ looks along -Z. Convert back to ATLAS before applying the pose.
+        const Eigen::Vector3d world(vertex.x(), vertex.y(), -vertex.z());
+        const Eigen::Vector3d p = worldToCamera * world;
+        if (p.z() <= 0) return false;
+        const double u = lens.cx + lens.fx * p.x() / p.z();
+        const double v = lens.cy - lens.fy * p.y() / p.z();
+        // Pixel centers are integers, so the image begins at -0.5.
+        return u >= -.5 && u < width-.5 && v >= -.5 && v < height-.5;
+    }
+};
+
 void writeMesh(std::shared_ptr<o3::geometry::TriangleMesh> mesh, const std::string& output,
-               int count, std::size_t minTriangles) {
+               int count, std::size_t minTriangles, const FirstView& first) {
     if (mesh->triangles_.empty()) throw std::runtime_error("No depth surfaces found");
     const auto [labels, counts, areas] = mesh->ClusterConnectedTriangles();
     std::vector<bool> discard;
@@ -140,6 +159,11 @@ void writeMesh(std::shared_ptr<o3::geometry::TriangleMesh> mesh, const std::stri
         throw std::runtime_error("Room mesh export failed");
     std::cout << count << " views, " << mesh->triangles_.size() << " triangles. Extents (m): "
               << (mesh->GetMaxBound()-mesh->GetMinBound()).transpose() << '\n';
+    const auto& vertices = mesh->vertices_;
+    const auto outside = std::count_if(vertices.begin(), vertices.end(),
+        [&](const auto& v) { return !first.contains(v); });
+    std::cout << "Vertices outside first camera field of view: " << outside << "/"
+              << vertices.size() << " (" << 100. * outside / vertices.size() << "%)\n";
 }
 
 enum class FusionMode { Standard, Consensus, PreserveNear, Panorama };
@@ -162,6 +186,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     const int width = consensus ? w/4 : w, height = consensus ? h/4 : h;
     if (width < 3 || height < 3) throw std::runtime_error("Depth image too small");
     Intrinsics k{fx,fy,cx,cy};
+    FirstView first{w,h,k};  // Use the original lens even when fusing reduced images.
     std::vector<std::uint16_t> mm(w*h);
     bool haveFrame = false;
     std::uint64_t last = 0;
@@ -177,6 +202,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
         // A desk pivot approximates rotation around the optical center. Discard
         // estimated translation before both the neighbor checks and TSDF fusion.
         if (pivot) pose.translation().setZero();
+        if (!haveFrame) first.worldToCamera = pose.inverse();
         in.read(reinterpret_cast<char*>(mm.data()), mm.size()*sizeof(mm[0]));
         haveFrame = true;
         return pose;
@@ -194,7 +220,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
         }
         if (frames.size() < 3) throw std::runtime_error("Need at least three accepted views");
         auto mesh = atlas::panoramaMesh(frames, w, h, k);
-        writeMesh(mesh, output, static_cast<int>(frames.size()), 100);
+        writeMesh(mesh, output, static_cast<int>(frames.size()), 100, first);
         return;
 #else
         throw std::runtime_error("Rebuild atlas_room with OpenCV for --panorama");
@@ -211,6 +237,10 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
               << " cm voxels\n";
     fusion::UniformTSDFVolume volume(8., resolution, .10, fusion::TSDFVolumeColorType::NoColor,
                                      Eigen::Vector3d(-4,-4,-4));
+    const auto cells = volume.voxels_.size();
+    const auto bytesPerCell = sizeof(volume.voxels_[0]);
+    std::cout << "TSDF voxel storage: " << cells << " x " << bytesPerCell
+              << " bytes = " << cells * bytesPerCell / (1024. * 1024.) << " MiB\n";
     int count = 0;
     std::uint64_t raw = 0, fused = 0;
     auto integrate = [&](const Pose3D& pose) {
@@ -256,7 +286,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     // A fixed surface area produces roughly scale^2 times as many triangles.
     const double scale = double(resolution) / defaultResolution;
     const auto minTriangles = static_cast<std::size_t>(std::lround(80 * scale * scale));
-    writeMesh(mesh, output, count, minTriangles);
+    writeMesh(mesh, output, count, minTriangles, first);
 }
 }
 

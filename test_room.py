@@ -41,6 +41,8 @@ class RoomTests(unittest.TestCase):
         front, side = xyz[:, 0] < 1, xyz[:, 0] > 1
         self.assertGreater(front.sum(), 200)
         self.assertGreater(side.sum(), 200)
+        # Only the side wall lies outside the initial image.
+        self.assertIn(f"field of view: {side.sum()}/{len(xyz)} ".encode(), result.stdout)
         np.testing.assert_allclose(xyz[front, 2], -1.2, atol=.01)
         np.testing.assert_allclose(xyz[side, 0], 2., atol=.01)
         self.assertAlmostEqual(xyz[side, 1].mean(), .25, delta=.03)
@@ -52,6 +54,21 @@ class RoomTests(unittest.TestCase):
         self.assertIn("ROOM SCAN", page)
         self.assertIn("const room=true", page)
         self.assertNotEqual(self.run_tool(ROOM, self.scan, self.obj).returncode, 0)
+
+    def test_first_view_uses_recorded_pose_and_original_lens(self):
+        # A translated camera looking right. This wall is entirely in the
+        # starting image but outside the field of a camera at the world origin.
+        pose = np.array([[0, 0, 1, .3], [0, 1, 0, .4], [-1, 0, 0, .7]])
+        with self.scan.open("wb") as f:
+            f.write(struct.pack("<4sii4d", b"ATR1", 160, 120, 140, 140, 79.5, 59.5))
+            for seq in range(4):
+                f.write(struct.pack("<Q12d", seq, *pose.ravel()))
+                f.write(np.full((120, 160), 1200, dtype="<u2").tobytes())
+        result = self.run_tool(ROOM, self.scan, self.obj, "--consensus")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        vertices, _, _ = read_obj(self.obj)
+        self.assertIn(f"field of view: 0/{len(vertices)} ".encode(), result.stdout)
+        self.assertIn(b"TSDF voxel storage: 16777216 x ", result.stdout)
 
     def test_fine_grid_preserves_wall_scale_and_rejects_small_island(self):
         with self.scan.open("wb") as f:
