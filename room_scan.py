@@ -24,6 +24,8 @@ def main():
                         help="Use consensus and weaken free-space updates to retain nearby surfaces")
     parser.add_argument("--consensus", action="store_true",
                         help="Check depth against neighboring views before fusing overlapping scans")
+    parser.add_argument("--fine", action="store_true",
+                        help="Use 2 cm voxels instead of 3.125 cm for offline fusion (about 3.8x grid memory)")
     parser.add_argument("--no-open", action="store_true")
     args = parser.parse_args()
     if args.pivot and args.demo:
@@ -57,6 +59,8 @@ def main():
         command.append("--consensus")
     if args.pivot:
         command.append("--pivot")
+    if args.fine:
+        command.append("--fine")
     subprocess.run(command, check=True, env=env)
     with scan.open("rb") as f:
         simulated = f.read(4) == b"ATS1"

@@ -53,6 +53,33 @@ class RoomTests(unittest.TestCase):
         self.assertIn("const room=true", page)
         self.assertNotEqual(self.run_tool(ROOM, self.scan, self.obj).returncode, 0)
 
+    def test_fine_grid_preserves_wall_scale_and_rejects_small_island(self):
+        with self.scan.open("wb") as f:
+            f.write(struct.pack("<4sii4d", b"ATR1", 160, 120, 150, 150, 79.5, 59.5))
+            depth = np.zeros((120, 160), dtype="<u2")
+            depth[:, :75] = 1000
+            # A separate 16 cm square is below the cleanup cutoff at both resolutions.
+            depth[48:72, 108:132] = 1000
+            for seq in range(3):
+                f.write(struct.pack("<Q12d", seq, *np.eye(3, 4).ravel()))
+                f.write(depth.tobytes())
+        sizes = []
+        for flags, spacing in [([], .03125), (["--fine"], .02)]:
+            out = self.obj.with_name(f"wall{len(sizes)}.obj")
+            result = self.run_tool(ROOM, self.scan, out, *flags)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            xyz, _, faces = read_obj(out)
+            np.testing.assert_allclose(xyz[:, 2], -1., atol=.01)
+            self.assertLess(xyz[:, 0].max(), 0)
+            # filterDepth skips the outer pixel on each edge. Allow for voxel
+            # corners outside the image and smoothing near the boundary.
+            visible_height = (120 - 2) / 150
+            height = np.ptp(xyz[:, 1])
+            self.assertGreater(height, visible_height - 3 * spacing)
+            self.assertLessEqual(height, .8)
+            sizes.append(len(faces))
+        self.assertGreater(sizes[1], 2 * sizes[0])
+
     def test_consensus_uses_camera_motion_and_ignores_one_bad_view(self):
         # A fixed wall at Z=1.6. Forward motion changes the measured depth
         # by more than the matching tolerance. Comparing pixel values alone fails.

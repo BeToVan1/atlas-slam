@@ -7,6 +7,7 @@
 #include <open3d/io/TriangleMeshIO.h>
 #include <open3d/pipelines/integration/UniformTSDFVolume.h>
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <string>
 
@@ -122,7 +123,7 @@ void integrateForeground(fusion::UniformTSDFVolume& volume, const Eigen::Matrix4
 
 enum class FusionMode { Standard, Consensus, PreserveNear };
 
-void reconstruct(const std::string& path, const std::string& output, FusionMode mode, bool pivot) {
+void reconstruct(const std::string& path, const std::string& output, FusionMode mode, bool pivot, bool fine) {
     const bool consensus = mode != FusionMode::Standard;
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open room capture");
@@ -145,8 +146,12 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     o3::geometry::RGBDImage image;
     image.depth_.Prepare(width,height,1,sizeof(float));
     std::vector<std::uint16_t> mm(w*h);
-    // Bounded 8 m cube, 3.125 cm cells, 10 cm signed distance truncation.
-    fusion::UniformTSDFVolume volume(8., 256, .10, fusion::TSDFVolumeColorType::NoColor,
+    // Same 8 m cube and 10 cm truncation band. Only the voxel spacing changes.
+    constexpr int defaultResolution = 256;
+    const int resolution = fine ? 400 : defaultResolution;
+    std::cout << "TSDF grid: " << resolution << " per axis, " << 800. / resolution
+              << " cm voxels\n";
+    fusion::UniformTSDFVolume volume(8., resolution, .10, fusion::TSDFVolumeColorType::NoColor,
                                      Eigen::Vector3d(-4,-4,-4));
     int count = 0;
     std::uint64_t raw = 0, fused = 0, last = 0;
@@ -204,7 +209,10 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     if (mesh->triangles_.empty()) throw std::runtime_error("No depth surfaces found");
     const auto [labels, counts, areas] = mesh->ClusterConnectedTriangles();
     std::vector<bool> discard;
-    for (int label : labels) discard.push_back(counts[label] < 80);
+    // A fixed surface area produces roughly scale^2 times as many triangles.
+    const double scale = double(resolution) / defaultResolution;
+    const auto minTriangles = static_cast<std::size_t>(std::lround(80 * scale * scale));
+    for (int label : labels) discard.push_back(counts[label] < minTriangles);
     mesh->RemoveTrianglesByMask(discard);
     mesh->RemoveUnreferencedVertices();
     if (mesh->triangles_.empty()) throw std::runtime_error("No connected room surfaces");
@@ -220,13 +228,15 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
 
 int main(int argc, char** argv) try {
     FusionMode mode = FusionMode::Standard;
-    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near] [--pivot] | --demo scan.room";
+    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near] [--pivot] [--fine] | --demo scan.room";
     if (argc < 3 || (std::string(argv[1]) == "--demo" && argc != 3))
         throw std::invalid_argument(usage);
     bool pivot = false;
+    bool fine = false;
     for (int i = 3; i < argc; ++i) {
         const std::string flag(argv[i]);
         if (flag == "--pivot" && !pivot) pivot = true;
+        else if (flag == "--fine" && !fine) fine = true;
         else if (flag == "--consensus" && mode == FusionMode::Standard) mode = FusionMode::Consensus;
         else if (flag == "--preserve-near" && mode == FusionMode::Standard) mode = FusionMode::PreserveNear;
         else throw std::invalid_argument(usage);
@@ -236,7 +246,7 @@ int main(int argc, char** argv) try {
         const std::filesystem::path out(argv[2]);
         if (out.extension() != ".obj" || std::filesystem::exists(out))
             throw std::invalid_argument("Choose a new .obj path");
-        reconstruct(argv[1],argv[2],mode,pivot);
+        reconstruct(argv[1],argv[2],mode,pivot,fine);
     }
 } catch (const std::ios_base::failure&) {
     std::cerr << "Incomplete room capture or I/O error\n";
