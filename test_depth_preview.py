@@ -26,6 +26,27 @@ class DepthPreviewTests(unittest.TestCase):
             self.assertNotEqual(self.run_preview("--sim", image).returncode, 0)
             self.assertEqual(image.read_bytes(), b"keep")
 
+    def test_record_rejects_unsafe_targets_before_camera_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            existing = Path(tmp) / "existing.atlas"
+            existing.write_bytes(b"keep")
+            for target in (existing, Path(tmp) / "bad.txt"):
+                result = subprocess.run([EXE, "--oak", "--record", target],
+                                        capture_output=True, timeout=15)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"Choose a new .atlas filename", result.stderr)
+            self.assertEqual(existing.read_bytes(), b"keep")
+            self.assertFalse((Path(tmp) / "bad.txt").exists())
+
+    def test_record_requires_oak_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "new.atlas"
+            result = subprocess.run([EXE, "--sim", "--record", target],
+                                    capture_output=True, timeout=15)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"Usage: atlas_depth", result.stderr)
+            self.assertFalse(target.exists())
+
     def test_local_median_excludes_missing_depth_and_outliers(self):
         with tempfile.TemporaryDirectory() as tmp:
             clip = Path(tmp) / "sample.atlas"
