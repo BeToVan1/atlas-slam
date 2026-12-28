@@ -151,6 +151,12 @@ void writeMesh(std::shared_ptr<o3::geometry::TriangleMesh> mesh, const std::stri
     const auto name = std::filesystem::path(output).stem().string();
     if (trial) trial->scoreMesh(name + "_before_cleanup", *mesh);
     const auto [labels, counts, areas] = mesh->ClusterConnectedTriangles();
+    if (trial) {
+        const auto kept = std::count_if(counts.begin(), counts.end(),
+            [minTriangles](auto size) { return size >= minTriangles; });
+        std::cout << name << " min_triangles=" << minTriangles << " components="
+                  << kept << "/" << counts.size() << '\n';
+    }
     std::vector<bool> discard;
     for (int label : labels) discard.push_back(counts[label] < minTriangles);
     mesh->RemoveTrianglesByMask(discard);
@@ -175,7 +181,8 @@ void writeMesh(std::shared_ptr<o3::geometry::TriangleMesh> mesh, const std::stri
 enum class FusionMode { Standard, Consensus, PreserveNear, Panorama };
 
 void reconstruct(const std::string& path, const std::string& output, FusionMode mode,
-                 bool pivot, bool fine, const atlas::StationaryCheck* trial = nullptr) {
+                 bool pivot, bool fine, const atlas::StationaryCheck* trial = nullptr,
+                 bool compareCleanup = false) {
     const bool consensus = mode == FusionMode::Consensus || mode == FusionMode::PreserveNear;
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open room capture");
@@ -293,22 +300,32 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     // A fixed surface area produces roughly scale^2 times as many triangles.
     const double scale = double(resolution) / defaultResolution;
     const auto minTriangles = static_cast<std::size_t>(std::lround(80 * scale * scale));
+    if (compareCleanup) {
+        const std::filesystem::path base(output);
+        for (const int limit : {0, 20, 80}) {
+            // Pruning mutates the mesh. Each trial needs the same original triangles.
+            auto copy = std::make_shared<o3::geometry::TriangleMesh>(*mesh);
+            const auto file = base.stem().string() + "_min" + std::to_string(limit) + ".obj";
+            writeMesh(copy, (base.parent_path()/file).string(), count, limit, first, trial);
+        }
+    }
     writeMesh(mesh, output, count, minTriangles, first, trial);
 }
 }
 
 int main(int argc, char** argv) try {
     FusionMode mode = FusionMode::Standard;
-    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--panorama] [--pivot] [--fine] | --demo scan.room | --stationary-check clip.atlas new_folder";
+    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--panorama] [--pivot] [--fine] | --demo scan.room | --stationary-check clip.atlas new_folder [--compare-cleanup]";
     if (argc >= 2 && std::string(argv[1]) == "--stationary-check") {
-        if (argc != 4) throw std::invalid_argument(usage);
+        const bool compareCleanup = argc == 5 && std::string(argv[4]) == "--compare-cleanup";
+        if (argc != 4 && !compareCleanup) throw std::invalid_argument(usage);
         const std::filesystem::path folder(argv[3]);
         const auto trial = atlas::prepareStationaryCheck(argv[2], folder);
         trial.scoreMedian();
         for (const std::string name : {"fixed", "icp"}) {
             // Keep the 2 cm volume and foreground filter identical in both runs.
             reconstruct((folder/(name+".room")).string(), (folder/(name+".obj")).string(),
-                        FusionMode::PreserveNear, false, true, &trial);
+                        FusionMode::PreserveNear, false, true, &trial, compareCleanup);
         }
         return 0;
     }

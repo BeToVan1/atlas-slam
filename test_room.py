@@ -39,19 +39,30 @@ class RoomTests(unittest.TestCase):
             for i in range(10):
                 f.write(struct.pack("<cQii4d", b"F", i, 120, 80, 100, 100, 59.5, 39.5))
                 depth = wall.copy()
+                # Isolate a small patch with a gap so the mesh cannot join it to the wall.
+                depth[16:48, 24:56] = 0
+                depth[24:40, 32:48] = 1.0
                 if i == 1:
                     depth.fill(0)  # Rejected in both reconstructions.
                 if i in (4, 9):
                     depth.fill(0)
                     # One correct reading and one deliberate error per pixel.
-                    depth[23:38, 58:100] = 1.25 if i == 4 else 3.
+                    depth[23:38, 62:104] = 1.25 if i == 4 else 3.
                 f.write(depth.astype("<f8").tobytes())
             f.write(b"E")
-        result = self.run_tool(ROOM, "--stationary-check", clip, folder)
+        result = self.run_tool(ROOM, "--stationary-check", clip, folder, "--compare-cleanup")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b"Used 7/8 training frames, held out 2", result.stdout)
         self.assertIn(b"median: samples=1260 coverage=100% within_10cm=50%", result.stdout)
         for name in ("fixed", "icp"):
+            sizes = []
+            for suffix, limit in [("_min0", 0), ("_min20", 20), ("_min80", 80), ("", 195)]:
+                variant = name + suffix
+                self.assertIn(f"{variant} min_triangles={limit} components=".encode(), result.stdout)
+                _, _, triangles = read_obj(folder / (variant + ".obj"))
+                sizes.append(len(triangles))
+            self.assertEqual(sizes, sorted(sizes, reverse=True))
+            self.assertGreater(sizes[0], sizes[-1])
             data = (folder / (name + ".room")).read_bytes()
             stride = 104 + 120*80*2
             ids = [struct.unpack_from("<Q", data, i)[0] for i in range(44, len(data), stride)]
