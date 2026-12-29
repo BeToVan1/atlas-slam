@@ -6,15 +6,19 @@
 #include "depth_consensus.hpp"
 #include "simulated_camera.hpp"
 #include <open3d/camera/PinholeCameraIntrinsic.h>
+#include <open3d/geometry/PointCloud.h>
 #include <open3d/geometry/RGBDImage.h>
 #include <open3d/geometry/TriangleMesh.h>
 #include <open3d/io/TriangleMeshIO.h>
+#include <open3d/pipelines/integration/ScalableTSDFVolume.h>
 #include <open3d/pipelines/integration/UniformTSDFVolume.h>
 #include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <iostream>
+#include <memory>
 #include <string>
+#include <unordered_set>
 
 namespace {
 namespace o3 = open3d;
@@ -99,7 +103,7 @@ void integrateForeground(fusion::UniformTSDFVolume& volume, const Eigen::Matrix4
 
     // Each worker owns a disjoint X slice. Frames still integrate in order.
 #ifdef _OPENMP
-#pragma omp parallel for
+#pragma omp parallel for if(n > 16)
 #endif
     for (int x = 0; x < n; ++x) {
         for (int y = 0; y < n; ++y) {
@@ -124,6 +128,54 @@ void integrateForeground(fusion::UniformTSDFVolume& volume, const Eigen::Matrix4
             }
         }
     }
+}
+
+// Update only blocks near this frame's measured surfaces. Unlike the dense
+// grid, a distant background reading cannot clear a block outside this band.
+void integrateSparse(fusion::ScalableTSDFVolume& grid, const Eigen::Matrix4d& extrinsic,
+                     const Intrinsics& k, const o3::camera::PinholeCameraIntrinsic& lens,
+                     const o3::geometry::Image& depth) {
+    // Our confirmed float depths are already meters. Select blocks explicitly
+    // so Open3D uses scale 1 and we can reuse our foreground weighting.
+    const auto cloud = o3::geometry::PointCloud::CreateFromDepthImage(depth, lens, extrinsic, 1., 4.1);
+    const double side = grid.volume_unit_length_;
+    const double band = grid.sdf_trunc_;
+    std::unordered_set<Eigen::Vector3i, o3::utility::hash_eigen<Eigen::Vector3i>> touched;
+    for (const auto& p : cloud->points_) {
+        if (!p.allFinite() || p.cwiseAbs().maxCoeff() > 1e6)
+            throw std::runtime_error("Invalid room point for sparse fusion");
+        // Floor assigns a point just left of the origin to block -1, not 0.
+        const Eigen::Vector3i lo = ((p.array()-band)/side).floor().cast<int>();
+        const Eigen::Vector3i hi = ((p.array()+band)/side).floor().cast<int>();
+        for (int x = lo.x(); x <= hi.x(); ++x)
+            for (int y = lo.y(); y <= hi.y(); ++y)
+                for (int z = lo.z(); z <= hi.z(); ++z)
+                    touched.emplace(x,y,z);
+    }
+
+    // Allocate on one thread. The grid owns the blocks and each worker writes
+    // a different block. Limit voxel storage separately from the output mesh.
+    const int n = grid.volume_unit_resolution_;
+    const auto blockBytes = sizeof(o3::geometry::TSDFVoxel) * n * n * n;
+    constexpr std::size_t budget = 4ULL * 1024 * 1024 * 1024;
+    std::vector<fusion::UniformTSDFVolume*> blocks;
+    blocks.reserve(touched.size());
+    for (const auto& index : touched) {
+        auto& unit = grid.volume_units_[index];
+        if (!unit.volume_) {
+            if (grid.volume_units_.size() > budget / blockBytes)
+                throw std::runtime_error("Sparse voxel storage exceeds 4 GiB. Try a coarser grid or shorter scan.");
+            unit.index_ = index;
+            unit.volume_ = std::make_shared<fusion::UniformTSDFVolume>(
+                side, n, band, grid.color_type_, index.cast<double>() * side);
+        }
+        blocks.push_back(unit.volume_.get());
+    }
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+    for (int i = 0; i < int(blocks.size()); ++i)
+        integrateForeground(*blocks[i], extrinsic, k, depth);
 }
 
 // Measure how far the mesh extends beyond the initial image. A point inside
@@ -179,7 +231,7 @@ void writeMesh(std::shared_ptr<o3::geometry::TriangleMesh> mesh, const std::stri
     if (trial) trial->scoreMesh(name, *mesh);
 }
 
-enum class FusionMode { Standard, Consensus, PreserveNear, Panorama };
+enum class FusionMode { Standard, Consensus, PreserveNear, Sparse, Panorama };
 
 struct CheckOptions {
     const atlas::StationaryCheck* trial = nullptr;
@@ -189,7 +241,8 @@ struct CheckOptions {
 
 void reconstruct(const std::string& path, const std::string& output, FusionMode mode,
                  bool pivot, bool fine, CheckOptions check = {}, int minDepthCm = 0) {
-    const bool consensus = mode == FusionMode::Consensus || mode == FusionMode::PreserveNear;
+    const bool sparse = mode == FusionMode::Sparse;
+    const bool consensus = mode == FusionMode::Consensus || mode == FusionMode::PreserveNear || sparse;
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open room capture");
     in.exceptions(std::ios::badbit | std::ios::failbit);
@@ -259,18 +312,29 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     const o3::camera::PinholeCameraIntrinsic lens(width,height,k.fx,k.fy,k.cx,k.cy);
     o3::geometry::RGBDImage image;
     image.depth_.Prepare(width,height,1,sizeof(float));
-    // Truncation changes the distance calculation, not the number of voxels.
+    // Express both grid spacings relative to the original 8 m cube so mesh
+    // cleanup keeps the same approximate minimum area in every mode.
     constexpr int defaultResolution = 256;
-    const int resolution = fine ? 400 : defaultResolution;
+    const int resolution = sparse ? (fine ? 800 : 400) : (fine ? 400 : defaultResolution);
     const double truncationMeters = check.truncationCm / 100.0;
-    std::cout << "TSDF grid: " << resolution << " per axis, " << 800. / resolution
-              << " cm voxels, " << check.truncationCm << " cm truncation\n";
-    fusion::UniformTSDFVolume volume(8., resolution, truncationMeters, fusion::TSDFVolumeColorType::NoColor,
-                                     Eigen::Vector3d(-4,-4,-4));
-    const auto cells = volume.voxels_.size();
-    const auto bytesPerCell = sizeof(volume.voxels_[0]);
-    std::cout << "TSDF voxel storage: " << cells << " x " << bytesPerCell
-              << " bytes = " << cells * bytesPerCell / (1024. * 1024.) << " MiB\n";
+    std::unique_ptr<fusion::UniformTSDFVolume> volume;
+    std::unique_ptr<fusion::ScalableTSDFVolume> grid;
+    auto reportStorage = [](std::size_t cells) {
+        constexpr auto bytesPerCell = sizeof(o3::geometry::TSDFVoxel);
+        std::cout << "TSDF voxel storage: " << cells << " x " << bytesPerCell
+                  << " bytes = " << cells * bytesPerCell / (1024. * 1024.) << " MiB\n";
+    };
+    if (sparse) {
+        grid = std::make_unique<fusion::ScalableTSDFVolume>(
+            8. / resolution, truncationMeters, fusion::TSDFVolumeColorType::NoColor, 16);
+        std::cout << "Sparse TSDF grid: 16 per block axis, ";
+    } else {
+        volume = std::make_unique<fusion::UniformTSDFVolume>(
+            8., resolution, truncationMeters, fusion::TSDFVolumeColorType::NoColor, Eigen::Vector3d(-4,-4,-4));
+        std::cout << "TSDF grid: " << resolution << " per axis, ";
+    }
+    std::cout << 800. / resolution << " cm voxels, " << check.truncationCm << " cm truncation\n";
+    if (volume) reportStorage(volume->voxels_.size());
     int count = 0;
     std::uint64_t raw = 0, fused = 0;
     auto integrate = [&](const Pose3D& pose) {
@@ -280,10 +344,12 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
         Eigen::Matrix4d extrinsic = pose.inverse().matrix();
         extrinsic.row(1) *= -1;
         extrinsic.col(2) *= -1;
-        if (mode == FusionMode::PreserveNear)
-            integrateForeground(volume, extrinsic, k, image.depth_);
+        if (grid)
+            integrateSparse(*grid, extrinsic, k, lens, image.depth_);
+        else if (mode == FusionMode::PreserveNear)
+            integrateForeground(*volume, extrinsic, k, image.depth_);
         else
-            volume.Integrate(image, lens, extrinsic);
+            volume->Integrate(image, lens, extrinsic);
         if (++count % 20 == 0) std::cout << "Fused " << count << " views" << std::endl;
     };
 
@@ -312,7 +378,12 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     if (count < 3) throw std::runtime_error("Need at least three accepted views");
     std::cout << "In-range pixels: " << 100.*raw/count/w/h << "%, fusion grid: "
               << width << "x" << height << ", valid cells: " << 100.*fused/count/width/height << "%\n";
-    auto mesh = volume.ExtractTriangleMesh();
+    if (grid) {
+        const int n = grid->volume_unit_resolution_;
+        std::cout << "Allocated blocks: " << grid->volume_units_.size() << '\n';
+        reportStorage(grid->volume_units_.size() * n * n * n);
+    }
+    auto mesh = grid ? grid->ExtractTriangleMesh() : volume->ExtractTriangleMesh();
     // A fixed surface area produces roughly scale^2 times as many triangles.
     const double scale = double(resolution) / defaultResolution;
     const auto minTriangles = static_cast<std::size_t>(std::lround(80 * scale * scale));
@@ -331,7 +402,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
 
 int main(int argc, char** argv) try {
     FusionMode mode = FusionMode::Standard;
-    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--panorama] [--pivot] [--fine] [--min-depth-cm N] | --demo scan.room | --stationary-check clip.atlas new_folder [--compare-cleanup|--compare-truncation]";
+    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--sparse|--panorama] [--pivot] [--fine] [--min-depth-cm N] | --demo scan.room | --stationary-check clip.atlas new_folder [--compare-cleanup|--compare-truncation]";
     if (argc >= 2 && std::string(argv[1]) == "--stationary-check") {
         const bool compareCleanup = argc == 5 && std::string(argv[4]) == "--compare-cleanup";
         const bool compareTruncation = argc == 5 && std::string(argv[4]) == "--compare-truncation";
@@ -372,6 +443,7 @@ int main(int argc, char** argv) try {
         }
         else if (flag == "--panorama" && mode == FusionMode::Standard) mode = FusionMode::Panorama;
         else if (flag == "--consensus" && mode == FusionMode::Standard) mode = FusionMode::Consensus;
+        else if (flag == "--sparse" && mode == FusionMode::Standard) mode = FusionMode::Sparse;
         else if (flag == "--preserve-near" && mode == FusionMode::Standard) mode = FusionMode::PreserveNear;
         else throw std::invalid_argument(usage);
     }

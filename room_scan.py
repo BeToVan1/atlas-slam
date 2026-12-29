@@ -26,8 +26,10 @@ def main():
                         help="Use consensus and weaken free-space updates to retain nearby surfaces")
     parser.add_argument("--consensus", action="store_true",
                         help="Check depth against neighboring views before fusing overlapping scans")
+    parser.add_argument("--sparse", action="store_true",
+                        help="Use foreground-weighted blocks near confirmed surfaces (2 cm, or 1 cm with --fine)")
     parser.add_argument("--fine", action="store_true",
-                        help="Use 2 cm voxels instead of 3.125 cm for offline fusion (about 3.8x grid memory)")
+                        help="Use 2 cm voxels for dense fusion or 1 cm with --sparse")
     parser.add_argument("--min-depth-cm", type=int, metavar="N",
                         help="Ignore closer readings during reconstruction only (25 to 400 cm, e.g. 50)")
     parser.add_argument("--no-open", action="store_true")
@@ -36,6 +38,8 @@ def main():
         parser.error("--min-depth-cm requires an integer from 25 to 400")
     if args.pivot and args.demo:
         parser.error("The demo camera moves between positions. Use --pivot only for turns in place.")
+    if args.sparse and (args.panorama or args.consensus or args.preserve_near):
+        parser.error("--sparse already includes consensus and foreground weighting. Choose one fusion mode.")
     if args.panorama and (not args.pivot or args.fine or args.consensus or args.preserve_near):
         parser.error("Use --panorama with --pivot alone, without TSDF options")
     folder = ROOT / "recordings"
@@ -61,7 +65,9 @@ def main():
                        check=True, env=env)
     obj, html = base.with_suffix(".obj"), base.with_suffix(".html")
     command = [tool, scan, obj]
-    if args.preserve_near:
+    if args.sparse:
+        command.append("--sparse")
+    elif args.preserve_near:
         command.append("--preserve-near")
     elif args.consensus:
         command.append("--consensus")

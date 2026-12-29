@@ -166,6 +166,36 @@ class RoomTests(unittest.TestCase):
             sizes.append(len(faces))
         self.assertGreater(sizes[1], 2 * sizes[0])
 
+    def test_sparse_wall_keeps_meter_scale_across_block_boundaries(self):
+        # A stationary wall spans negative and positive block indices. Its
+        # distance must stay in meters even when the camera moves forward.
+        with self.scan.open("wb") as f:
+            f.write(struct.pack("<4sii4d", b"ATR1", 160, 120, 150, 150, 79.5, 59.5))
+            for seq in range(5):
+                pose = np.eye(3, 4)
+                pose[2, 3] = .05 * seq
+                f.write(struct.pack("<Q12d", seq, *pose.ravel()))
+                f.write(np.full((120, 160), 1250 - 50*seq, dtype="<u2").tobytes())
+        for other in ("--consensus", "--preserve-near", "--panorama", "--sparse"):
+            result = self.run_tool(ROOM, self.scan, self.obj, "--sparse", other)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(self.obj.exists())
+        for flags, cm in [([], 2), (["--fine"], 1)]:
+            out = self.obj.with_name(f"sparse{cm}.obj")
+            result = self.run_tool(ROOM, self.scan, out, "--sparse", *flags)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"{cm} cm voxels".encode(), result.stdout)
+            blocks = int(result.stdout.split(b"Allocated blocks: ")[1].splitlines()[0])
+            self.assertGreater(blocks, 1)
+            self.assertIn(f"TSDF voxel storage: {blocks * 16**3} x".encode(), result.stdout)
+            xyz, _, faces = read_obj(out)
+            np.testing.assert_allclose(xyz[:, 2], -1.25, atol=.01)
+            self.assertLess(xyz[:, 0].min(), -.5)
+            self.assertGreater(xyz[:, 0].max(), .5)
+            # At least one triangle crosses the x=0 block boundary.
+            xs = xyz[faces, 0]
+            self.assertTrue(((xs.min(axis=1) < 0) & (xs.max(axis=1) > 0)).any())
+
     def test_consensus_uses_camera_motion_and_ignores_one_bad_view(self):
         # A fixed wall at Z=1.6. Forward motion changes the measured depth
         # by more than the matching tolerance. Comparing pixel values alone fails.
