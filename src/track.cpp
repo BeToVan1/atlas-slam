@@ -7,6 +7,7 @@
 #include "capture_stream.hpp"
 #ifdef ATLAS_WITH_DEPTHAI
 #include "oak_camera.hpp"
+#include "room_preview.hpp"
 #endif
 #include "simulated_camera.hpp"
 #ifdef _WIN32
@@ -53,17 +54,18 @@ void sendFrame(std::uint64_t sequence, const atlas::Estimate& result, const atla
 
 int main(int argc, char** argv) try {
     bool live = false, viewer = false, customWidth = false, timing = false;
-    bool stationaryReplay = false;
+    bool stationaryReplay = false, preview = false;
     int minFrames = 0, confirmWindow = 0;
     std::string subpixel;
     double width = 0.10, icpVoxel = 0, maxDepth = 0;
     std::string input, output, roomPath;
-    const char* usage = "Usage: atlas_track [--room scan.room] [--live --viewer [--max-depth meters] [--min-frames N] [--confirm-window N] [--subpixel off|3]] [--timing] [--stationary-replay] [--icp-voxel meters] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
+    const char* usage = "Usage: atlas_track --live --room-preview --room scan.room | atlas_track [--room scan.room] [--live --viewer [--max-depth meters] [--min-frames N] [--confirm-window N] [--subpixel off|3]] [--timing] [--stationary-replay] [--icp-voxel meters] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--live") live = true;
         else if (arg == "--room" && i + 1 < argc && roomPath.empty()) roomPath = argv[++i];
         else if (arg == "--viewer") viewer = true;
+        else if (arg == "--room-preview") preview = true;
         else if (arg == "--stationary-replay") stationaryReplay = true;
         else if (arg == "--timing") timing = true;
         else if (arg == "--subpixel" && i + 1 < argc && subpixel.empty()) {
@@ -114,14 +116,21 @@ int main(int argc, char** argv) try {
     }
     // Playback already contains depth values computed by the camera.
     if (!subpixel.empty() && (!live || !input.empty())) throw std::invalid_argument(usage);
+    if (preview) {
+        if (!live || viewer || roomPath.empty() || maxDepth || minFrames || confirmWindow)
+            throw std::invalid_argument(usage);
+#ifndef ATLAS_WITH_DEPTHAI
+        throw std::runtime_error("Room preview requires DepthAI and OpenCV.");
+#endif
+    }
     if ((maxDepth || minFrames || confirmWindow) && !live && output.empty()) throw std::invalid_argument(usage);
     if (live) {
-        if (!viewer || !output.empty()) throw std::invalid_argument(usage);
+        if ((!viewer && !preview) || !output.empty()) throw std::invalid_argument(usage);
         if (!customWidth) width = .05;
         if (icpVoxel == 0) icpVoxel = .04;
     }
     std::unique_ptr<atlas::VoxelMap> map;
-    if (live || !output.empty()) map = std::make_unique<atlas::VoxelMap>(width, maxDepth, minFrames ? minFrames : 1, confirmWindow);
+    if ((live && viewer) || !output.empty()) map = std::make_unique<atlas::VoxelMap>(width, maxDepth, minFrames ? minFrames : 1, confirmWindow);
     else if (customWidth) throw std::invalid_argument(usage);
 #ifdef _WIN32
     if (viewer && _setmode(_fileno(stdout), _O_BINARY) == -1)
@@ -159,7 +168,7 @@ int main(int argc, char** argv) try {
         const auto policy = input.empty() ? CaptureStream::Policy::Latest : CaptureStream::Policy::KeepAll;
         stream = std::make_unique<CaptureStream>(*camera, policy);
     } else camera->start();
-    if (!viewer && !map) std::cout << std::setprecision(12) << "frame,x,y,z,qx,qy,qz,qw,overlap,rmse_m,assisted,state\n";
+    if (!viewer && !map && !preview) std::cout << std::setprecision(12) << "frame,x,y,z,qx,qy,qz,qw,overlap,rmse_m,assisted,state\n";
     int count = 0;
     using Clock = std::chrono::steady_clock;
     double totalMs = 0;
@@ -183,9 +192,19 @@ int main(int argc, char** argv) try {
         }
         ++count;
         if (room && result.accepted() && !room->sample(*frame, result.pose)) {
-            std::cerr << "Room scan reached 600 saved views. Close the viewer to reconstruct.\n";
+            std::cerr << "Room scan reached 600 saved views.\n";
             break;
         }
+#ifdef ATLAS_WITH_DEPTHAI
+        if (preview) {
+            if (!atlas::showRoomPreview(*frame, result.state, room->savedViews())) break;
+            if (result.state == atlas::TrackingState::RestartRequired) {
+                std::cerr << "Tracking lost. Start a new scan to continue.\n";
+                break;
+            }
+            continue;
+        }
+#endif
         if (map) map->integrate(result, tracker.lastScan());
         if (viewer) {
             sendFrame(frame->sequence, result, tracker.lastScan(), map.get());
@@ -206,6 +225,11 @@ int main(int argc, char** argv) try {
     if (stream) stream.reset();
     else camera->stop();
     if (!count) throw std::runtime_error("No frames in recording");
+    if (preview) {
+        if (room->savedViews() < 3)
+            throw std::runtime_error("Too few tracked views to reconstruct. Try another scan.");
+        std::cout << "Saved " << room->savedViews() << " views to " << roomPath << '\n';
+    }
     if (timing) {
         const auto& t = tracker.timingTotals();
         std::cerr << "Mean ms/update: cloud=" << t.cloudMs / count << " voxel=" << t.voxelMs / count

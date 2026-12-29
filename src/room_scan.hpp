@@ -19,6 +19,8 @@ public:
         out.write(simulated ? "ATS1" : "ATR1", 4);
     }
 
+    int savedViews() const noexcept { return count; }
+
     // Multiple observations help fill stereo dropouts. Limit the number of
     // near-identical views so a long pause cannot dominate the reconstruction.
     bool sample(const DepthFrame& frame, const Pose3D& pose) {
