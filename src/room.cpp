@@ -17,6 +17,7 @@
 #include <cmath>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_set>
 
@@ -239,8 +240,31 @@ struct CheckOptions {
     int truncationCm = 10;
 };
 
+struct AdditionalScan {
+    std::string path;
+    Pose3D toReference = Pose3D::Identity();
+    int minDepthCm = 0;  // Zero inherits the reference cutoff.
+};
+
+Pose3D readAlignment(const std::string& path) {
+    std::ifstream input(path);
+    Eigen::Matrix4d matrix;
+    for (int row = 0; row < 4; ++row)
+        for (int col = 0; col < 4; ++col)
+            if (!(input >> matrix(row,col)))
+                throw std::runtime_error("Expected a 4x4 alignment matrix from atlas_align");
+    std::string extra;
+    const auto rotation = matrix.topLeftCorner<3,3>();
+    if (input >> extra || !matrix.allFinite() || !rotation.isUnitary(1e-5) ||
+        rotation.determinant() < 0 || !matrix.row(3).isApprox(Eigen::RowVector4d(0,0,0,1), 1e-9))
+        throw std::runtime_error("Expected a rigid moving-to-reference transform");
+    matrix.row(3) = Eigen::RowVector4d(0,0,0,1);
+    return Pose3D(matrix);
+}
+
 void reconstruct(const std::string& path, const std::string& output, FusionMode mode,
-                 bool pivot, bool fine, CheckOptions check = {}, int minDepthCm = 0) {
+                 bool pivot, bool fine, CheckOptions check = {}, int minDepthCm = 0,
+                 const std::optional<AdditionalScan>& additional = std::nullopt) {
     const bool sparse = mode == FusionMode::Sparse;
     const bool consensus = mode == FusionMode::Consensus || mode == FusionMode::PreserveNear || sparse;
     std::ifstream in(path, std::ios::binary);
@@ -256,48 +280,59 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     const double cx = read<double>(in), cy = read<double>(in);
     if (w < 3 || w > 4096 || h < 3 || h > 4096 || !(fx > 0 && fy > 0) ||
         !std::isfinite(fx+fy+cx+cy)) throw std::runtime_error("Invalid room calibration");
+    // The shared image buffer, projection and viewer use the reference lens.
+    std::ifstream second;
+    if (additional) {
+        second.open(additional->path, std::ios::binary);
+        if (!second) throw std::runtime_error("Cannot open additional room capture");
+        if (std::filesystem::equivalent(path, additional->path))
+            throw std::invalid_argument("Choose two different room recordings");
+        second.exceptions(std::ios::badbit | std::ios::failbit);
+        second.read(magic, 4);
+        if (std::string(magic,4) != format || read<std::int32_t>(second) != w ||
+            read<std::int32_t>(second) != h || read<double>(second) != fx ||
+            read<double>(second) != fy || read<double>(second) != cx || read<double>(second) != cy)
+            throw std::invalid_argument("Room captures must use the same format and calibration");
+    }
     const int width = consensus ? w/4 : w, height = consensus ? h/4 : h;
     if (width < 3 || height < 3) throw std::runtime_error("Depth image too small");
     Intrinsics k{fx,fy,cx,cy};
     FirstView first{w,h,k};  // Use the original lens even when fusing reduced images.
     std::vector<std::uint16_t> mm(w*h);
-    const int minDepthMm = minDepthCm * 10;
-    if (minDepthMm)
+    if (minDepthCm)
         std::cout << "Minimum input depth: " << minDepthCm << " cm\n";
-    bool haveFrame = false;
-    std::uint64_t last = 0;
-    auto readFrame = [&]() -> Pose3D {
-        const auto seq = read<std::uint64_t>(in);
-        if (haveFrame && seq <= last) throw std::runtime_error("Out-of-order room frames");
+    auto readFrame = [&](std::istream& stream, std::optional<std::uint64_t>& last, int minDepthMm) -> Pose3D {
+        const auto seq = read<std::uint64_t>(stream);
+        if (last && seq <= *last) throw std::runtime_error("Out-of-order room frames");
         last = seq;
         Pose3D pose = Pose3D::Identity();
         for (int r = 0; r < 3; ++r)
-            for (int c = 0; c < 4; ++c) pose.matrix()(r,c) = read<double>(in);
+            for (int c = 0; c < 4; ++c) pose.matrix()(r,c) = read<double>(stream);
         if (!pose.matrix().allFinite() || !pose.linear().isUnitary(1e-5) ||
             pose.linear().determinant() < 0) throw std::runtime_error("Invalid camera pose");
         // A desk pivot approximates rotation around the optical center. Discard
         // estimated translation before both the neighbor checks and TSDF fusion.
         if (pivot) pose.translation().setZero();
-        if (!haveFrame) first.worldToCamera = pose.inverse();
-        in.read(reinterpret_cast<char*>(mm.data()), mm.size()*sizeof(mm[0]));
+        stream.read(reinterpret_cast<char*>(mm.data()), mm.size()*sizeof(mm[0]));
         // Mask the in-memory copy before any patch averages or neighbor checks.
         // Zero means unknown, so a rejected sample cannot create a surface.
         if (minDepthMm) {
             for (auto& depth : mm)
                 if (depth < minDepthMm) depth = 0;
         }
-        haveFrame = true;
         return pose;
     };
 
     if (mode == FusionMode::Panorama) {
 #ifdef ATLAS_WITH_PANORAMA
         std::vector<atlas::PivotView> frames;
+        std::optional<std::uint64_t> last;
         constexpr std::size_t maxBytes = 512 * 1024 * 1024;
         while (in.peek() != EOF) {
             if (frames.size() >= 600 || (frames.size()+1)*mm.size()*sizeof(mm[0]) > maxBytes)
                 throw std::runtime_error("Use a shorter pivot scan (600 views and 512 MiB maximum)");
-            const auto pose = readFrame();
+            const auto pose = readFrame(in, last, minDepthCm * 10);
+            if (frames.empty()) first.worldToCamera = pose.inverse();
             frames.push_back({pose.linear().transpose(), mm});
         }
         if (frames.size() < 3) throw std::runtime_error("Need at least three accepted views");
@@ -353,29 +388,44 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
         if (++count % 20 == 0) std::cout << "Fused " << count << " views" << std::endl;
     };
 
-    // Use up to six views on each side, keeping at most 13 reduced images.
-    std::deque<atlas::DepthView> views;
-    constexpr int radius = 6;
-    int next = 0;
-    auto integrateNext = [&] {
-        atlas::confirmDepth(views, next, width, height, k, image.depth_.PointerAs<float>());
-        integrate(views[next].pose);
-        if (next == radius) views.pop_front();
-        else ++next;
-    };
-    while (in.peek() != EOF) {
-        const auto pose = readFrame();
-        raw += std::count_if(mm.begin(), mm.end(), [](int z) { return z >= 250 && z <= 4000; });
-        if (consensus) {
-            views.push_back({pose, atlas::patchDepth(mm,w,h)});
-            if (int(views.size()) > next+radius) integrateNext();
-        } else {
-            filterDepth(mm, image.depth_);
-            integrate(pose);
+    // Share the volume, but start a fresh sequence and consensus window for
+    // each recording. The two scans are not consecutive camera frames.
+    auto fuseScan = [&](std::istream& stream, const Pose3D& toReference, int cutoffCm) {
+        const int start = count;
+        const auto previousFused = fused;
+        std::optional<std::uint64_t> last;
+        std::deque<atlas::DepthView> views;
+        constexpr int radius = 6;
+        int next = 0;
+        auto integrateNext = [&] {
+            atlas::confirmDepth(views, next, width, height, k, image.depth_.PointerAs<float>());
+            integrate(toReference * views[next].pose);
+            if (next == radius) views.pop_front();
+            else ++next;
+        };
+        while (stream.peek() != EOF) {
+            const auto pose = readFrame(stream, last, cutoffCm * 10);
+            if (count == 0 && views.empty()) first.worldToCamera = pose.inverse();
+            raw += std::count_if(mm.begin(), mm.end(), [](int z) { return z >= 250 && z <= 4000; });
+            if (consensus) {
+                views.push_back({pose, atlas::patchDepth(mm,w,h)});
+                if (int(views.size()) > next+radius) integrateNext();
+            } else {
+                filterDepth(mm, image.depth_);
+                integrate(toReference * pose);
+            }
         }
+        while (next < int(views.size())) integrateNext();
+        if (count - start < 3) throw std::runtime_error("Need at least three accepted views per scan");
+        if (additional && fused == previousFused)
+            throw std::runtime_error("A room capture has no usable depth after filtering");
+    };
+    fuseScan(in, Pose3D::Identity(), minDepthCm);
+    if (additional) {
+        const int cutoff = additional->minDepthCm ? additional->minDepthCm : minDepthCm;
+        std::cout << "Additional scan minimum depth: " << cutoff << " cm\n";
+        fuseScan(second, additional->toReference, cutoff);
     }
-    while (next < int(views.size())) integrateNext();
-    if (count < 3) throw std::runtime_error("Need at least three accepted views");
     std::cout << "In-range pixels: " << 100.*raw/count/w/h << "%, fusion grid: "
               << width << "x" << height << ", valid cells: " << 100.*fused/count/width/height << "%\n";
     if (grid) {
@@ -402,7 +452,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
 
 int main(int argc, char** argv) try {
     FusionMode mode = FusionMode::Standard;
-    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--sparse|--panorama] [--pivot] [--fine] [--min-depth-cm N] | --demo scan.room | --stationary-check clip.atlas new_folder [--compare-cleanup|--compare-truncation]";
+    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--sparse|--panorama] [--pivot] [--fine] [--min-depth-cm N] [--add-scan moving.room alignment.txt [--moving-min-depth-cm N]] | --demo scan.room | --stationary-check clip.atlas new_folder [--compare-cleanup|--compare-truncation]";
     if (argc >= 2 && std::string(argv[1]) == "--stationary-check") {
         const bool compareCleanup = argc == 5 && std::string(argv[4]) == "--compare-cleanup";
         const bool compareTruncation = argc == 5 && std::string(argv[4]) == "--compare-truncation";
@@ -429,17 +479,24 @@ int main(int argc, char** argv) try {
         throw std::invalid_argument(usage);
     bool pivot = false;
     bool fine = false;
-    int minDepthCm = 0;
+    std::optional<AdditionalScan> additional;
+    int minDepthCm = 0, movingMinDepthCm = 0;
     for (int i = 3; i < argc; ++i) {
         const std::string flag(argv[i]);
         if (flag == "--pivot" && !pivot) pivot = true;
         else if (flag == "--fine" && !fine) fine = true;
-        else if (flag == "--min-depth-cm" && !minDepthCm && i + 1 < argc) {
+        else if (flag == "--add-scan" && !additional && i + 2 < argc) {
+            additional = AdditionalScan{argv[i+1], readAlignment(argv[i+2])};
+            i += 2;
+        }
+        else if ((flag == "--min-depth-cm" || flag == "--moving-min-depth-cm") && i+1 < argc) {
+            int& cutoff = flag == "--min-depth-cm" ? minDepthCm : movingMinDepthCm;
+            if (cutoff) throw std::invalid_argument(usage);
             const std::string value(argv[++i]);
             const char* end = value.data() + value.size();
-            const auto result = std::from_chars(value.data(), end, minDepthCm);
-            if (result.ec != std::errc{} || result.ptr != end || minDepthCm < 25 || minDepthCm > 400)
-                throw std::invalid_argument("--min-depth-cm requires an integer from 25 to 400");
+            const auto result = std::from_chars(value.data(), end, cutoff);
+            if (result.ec != std::errc{} || result.ptr != end || cutoff < 25 || cutoff > 400)
+                throw std::invalid_argument(flag + " requires an integer from 25 to 400");
         }
         else if (flag == "--panorama" && mode == FusionMode::Standard) mode = FusionMode::Panorama;
         else if (flag == "--consensus" && mode == FusionMode::Standard) mode = FusionMode::Consensus;
@@ -447,6 +504,11 @@ int main(int argc, char** argv) try {
         else if (flag == "--preserve-near" && mode == FusionMode::Standard) mode = FusionMode::PreserveNear;
         else throw std::invalid_argument(usage);
     }
+    if (movingMinDepthCm && !additional)
+        throw std::invalid_argument("--moving-min-depth-cm requires --add-scan");
+    if (additional) additional->minDepthCm = movingMinDepthCm;
+    if (mode == FusionMode::Panorama && additional)
+        throw std::invalid_argument("--add-scan requires TSDF fusion");
     if (mode == FusionMode::Panorama && (!pivot || fine))
         throw std::invalid_argument("Use --panorama with --pivot and without --fine");
     if (std::string(argv[1]) == "--demo") simulate(argv[2]);
@@ -454,7 +516,7 @@ int main(int argc, char** argv) try {
         const std::filesystem::path out(argv[2]);
         if (out.extension() != ".obj" || std::filesystem::exists(out))
             throw std::invalid_argument("Choose a new .obj path");
-        reconstruct(argv[1],argv[2],mode,pivot,fine,{},minDepthCm);
+        reconstruct(argv[1],argv[2],mode,pivot,fine,{},minDepthCm,additional);
     }
 } catch (const std::ios_base::failure&) {
     std::cerr << "Incomplete room capture or I/O error\n";

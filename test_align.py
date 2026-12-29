@@ -39,7 +39,8 @@ class AlignmentTests(unittest.TestCase):
         self.save(self.reference, points @ rotation.T + translation)
         files = [self.reference, self.moving]
         originals = [p.read_bytes() for p in files]
-        result = self.align("--guess", ".2", "-.1", ".4", "90")
+        saved = self.reference.with_suffix(".txt")
+        result = self.align("--guess", ".2", "-.1", ".4", "90", "--save-transform", saved)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("0.00% -> 100.00% (4/4)", result.stdout)
         matrix = np.loadtxt(result.stdout.splitlines()[-4:])
@@ -47,6 +48,8 @@ class AlignmentTests(unittest.TestCase):
         expected[:3, :3] = rotation
         expected[:3, 3] = translation
         np.testing.assert_allclose(matrix, expected, atol=1e-6)
+        np.testing.assert_allclose(np.loadtxt(saved), expected, atol=1e-6)
+        self.assertNotEqual(self.align("--save-transform", saved).returncode, 0)
         self.assertEqual(originals, [p.read_bytes() for p in files])
 
     def test_no_matches_and_invalid_guess_are_not_success(self):

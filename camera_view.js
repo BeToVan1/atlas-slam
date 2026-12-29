@@ -16,7 +16,8 @@ function setupCamera(path, world, normals, faces, orbitMode) {
 
   function renderPose() {
     const m = path.poses[Number(slider.value)-1];
-    byId('frame').textContent = slider.value+' / '+path.poses.length;
+    const scan = path.split ? (Number(slider.value) <= path.split ? 'A  ' : 'B  ') : '';
+    byId('frame').textContent = scan+slider.value+' / '+path.poses.length;
     depth.fill(0);
     image.data.fill(0);
     for (let i=0; i<world.length; i+=3) {

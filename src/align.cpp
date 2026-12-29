@@ -4,6 +4,8 @@
 #include <open3d/pipelines/registration/Registration.h>
 #include <charconv>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
@@ -35,8 +37,8 @@ double number(const std::string& text) {
     return value;
 }
 
-void compare(const atlas::Cloud& reference, const atlas::Cloud& moving,
-             const Eigen::Matrix4d& guess) {
+Eigen::Matrix4d compare(const atlas::Cloud& reference, const atlas::Cloud& moving,
+                        const Eigen::Matrix4d& guess) {
     // Match broad shapes first, then refine with smaller voxels and a tighter
     // search radius. Both stages estimate one transform for the entire scan.
     const auto coarse = reg::RegistrationICP(
@@ -60,17 +62,36 @@ void compare(const atlas::Cloud& reference, const atlas::Cloud& moving,
               << "Matched-point RMSE: " << after.inlier_rmse_ * 100 << " cm\n"
               << "Candidate moving-to-reference transform (ATLAS, meters):\n"
               << std::setprecision(9) << fine.transformation_ << '\n';
+    return fine.transformation_;
 }
 }
 
 int main(int argc, char** argv) try {
-    if (argc != 3 && !(argc == 8 && std::string(argv[3]) == "--guess"))
-        throw std::invalid_argument("Usage: atlas_align reference.obj moving.obj [--guess X Y Z yawDegrees]");
+    const char* usage = "Usage: atlas_align reference.obj moving.obj [--guess X Y Z yawDegrees] [--save-transform alignment.txt]";
+    if (argc < 3) throw std::invalid_argument(usage);
     auto guess = atlas::Pose3D::Identity();
-    if (argc == 8)
-        guess = atlas::cameraPose({number(argv[4]), number(argv[5]), number(argv[6])},
-                                  number(argv[7]), 0, 0);
-    compare(loadScan(argv[1]), loadScan(argv[2]), guess.matrix());
+    bool haveGuess = false;
+    std::filesystem::path output;
+    for (int i = 3; i < argc; ++i) {
+        const std::string flag(argv[i]);
+        if (flag == "--guess" && !haveGuess && i+4 < argc) {
+            guess = atlas::cameraPose({number(argv[i+1]), number(argv[i+2]), number(argv[i+3])},
+                                      number(argv[i+4]), 0, 0);
+            haveGuess = true;
+            i += 4;
+        } else if (flag == "--save-transform" && output.empty() && i+1 < argc) {
+            output = argv[++i];
+            if (output.extension() != ".txt" || std::filesystem::exists(output))
+                throw std::invalid_argument("Choose a new .txt path for the transform");
+        } else throw std::invalid_argument(usage);
+    }
+    const auto transform = compare(loadScan(argv[1]), loadScan(argv[2]), guess.matrix());
+    if (!output.empty()) {
+        std::ofstream file(output);
+        file << std::setprecision(17) << transform << '\n';
+        file.close();
+        if (!file) throw std::runtime_error("Could not write alignment matrix");
+    }
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

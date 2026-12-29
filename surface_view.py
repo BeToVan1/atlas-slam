@@ -32,7 +32,7 @@ def read_obj(path):
     return xyz, n, triangles.astype("<u4")
 
 
-def camera_path(scan, pivot=False):
+def camera_path(scan, pivot=False, additional=None):
     """Read just the lens and poses, skipping the raw depth payloads."""
     with scan.open("rb") as stream:
         header = stream.read(44)
@@ -52,15 +52,28 @@ def camera_path(scan, pivot=False):
                 values[3] = values[7] = values[11] = 0.
             poses.append(values)
             stream.seek(2*width*height, 1)
-    return dict(width=width, height=height, lens=lens, poses=poses, pivot=pivot)
+    path = dict(width=width, height=height, lens=lens, poses=poses, pivot=pivot)
+    if additional:
+        moving, matrix_file = additional
+        other = camera_path(moving, pivot)
+        if any(path[key] != other[key] for key in ("width", "height", "lens")):
+            raise ValueError("Camera paths must have the same calibration")
+        # Use the same moving-to-reference transform as TSDF fusion.
+        transform = np.loadtxt(matrix_file).reshape(4, 4)
+        path["split"] = len(poses)
+        for values in other["poses"]:
+            local = np.eye(4)
+            local[:3] = np.asarray(values).reshape(3, 4)
+            poses.append((transform @ local)[:3].ravel().tolist())
+    return path
 
 
-def export(source, output, *, room=False, simulated=False, scan=None, pivot=False):
+def export(source, output, *, room=False, simulated=False, scan=None, pivot=False, additional=None):
     if output.suffix.lower() != ".html":
         raise ValueError("Use an .html destination")
     page = Path(__file__).with_name("surface_template.html").read_text(encoding="utf-8")
     page = page.replace("@ROOM@", "true" if room else "false")
-    path = camera_path(scan, pivot) if scan else None
+    path = camera_path(scan, pivot, additional) if scan else None
     page = page.replace("@PATH@", json.dumps(path, allow_nan=False, separators=(",", ":")))
     script = Path(__file__).with_name("camera_view.js").read_text(encoding="utf-8") if scan else ""
     page = page.replace("@CAMERA_VIEW@", script)

@@ -290,6 +290,52 @@ class RoomTests(unittest.TestCase):
                 else:
                     self.assertEqual(len(foreground), 0)
 
+    def test_aligned_scans_share_volume_but_restart_frame_history(self):
+        moving = self.scan.with_name("moving.room")
+        matrix = self.scan.with_suffix(".txt")
+        # In B the camera has moved 20 cm forward. In A that means 20 cm
+        # to the right, plus 10 cm of translation between the two origins.
+        transform = np.array([[0, 0, 1, .1], [0, 1, 0, 0], [-1, 0, 0, 0], [0, 0, 0, 1]])
+        np.savetxt(matrix, transform)
+        for path, z in [(self.scan, 0), (moving, .2)]:
+            pose = np.eye(3, 4)
+            pose[2, 3] = z
+            with path.open("wb") as f:
+                f.write(struct.pack("<4sii4d", b"ATR1", 80, 60, 70, 70, 39.5, 29.5))
+                for seq in range(3):
+                    f.write(struct.pack("<Q12d", seq, *pose.ravel()))
+                    f.write(np.full((60, 80), 1200, dtype="<u2").tobytes())
+        originals = [p.read_bytes() for p in (self.scan, moving)]
+        args = [ROOM, self.scan, self.obj, "--sparse", "--add-scan", moving, matrix]
+        result = self.run_tool(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"6 views,", result.stdout)
+        xyz, _, _ = read_obj(self.obj)
+        front, side = xyz[xyz[:, 0] < 1], xyz[xyz[:, 0] >= 1]
+        self.assertGreater(min(len(front), len(side)), 100)
+        np.testing.assert_allclose(front[:, 2], -1.2, atol=.01)
+        np.testing.assert_allclose(side[:, 0], 1.5, atol=.01)
+        path = camera_path(self.scan, additional=(moving, matrix))
+        self.assertEqual(path["split"], 3)
+        self.assertEqual(len(path["poses"]), 6)
+        np.testing.assert_allclose(path["poses"][3], (transform[:3] @ np.vstack([pose, [0,0,0,1]])).ravel())
+        self.assertEqual(originals, [p.read_bytes() for p in (self.scan, moving)])
+
+        self.obj.unlink()
+        result = self.run_tool(*args, "--min-depth-cm", "50", "--moving-min-depth-cm", "130")
+        self.assertIn(b"no usable depth", result.stderr)
+        self.assertFalse(self.obj.exists())
+        self.assertNotEqual(self.run_tool(*args, "--moving-min-depth-cm", "401").returncode, 0)
+        self.assertNotEqual(self.run_tool(ROOM, self.scan, self.obj, "--moving-min-depth-cm", "100").returncode, 0)
+        moving.write_bytes(originals[1][:44 + 2*(104 + 80*60*2)])
+        self.assertIn(b"three accepted views", self.run_tool(*args).stderr)
+        moving.write_bytes(originals[1][:12] + struct.pack("<d", 71) + originals[1][20:])
+        self.assertIn(b"calibration", self.run_tool(*args).stderr)
+        for bad in (np.diag([-1, 1, 1, 1]), np.diag([1, 1, 1, 2]), np.eye(3)):
+            np.savetxt(matrix, bad)
+            self.assertNotEqual(self.run_tool(*args).returncode, 0)
+        self.assertFalse(self.obj.exists())
+
     def test_pivot_keeps_rotation_and_ignores_position(self):
         right = np.array([[0, 0, 1, .4], [0, 1, 0, .25], [-1, 0, 0, 0]])
         with self.scan.open("wb") as f:

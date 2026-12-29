@@ -18,6 +18,8 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--demo", action="store_true", help="Use the simulated room and known poses")
     source.add_argument("--rebuild", type=Path, help="Reconstruct an existing .room recording")
+    parser.add_argument("--add-scan", type=Path, nargs=2, metavar=("MOVING", "TRANSFORM"),
+                        help="With --rebuild, fuse a second .room using atlas_align --save-transform output")
     parser.add_argument("--pivot", action="store_true",
                         help="For turns in place only. Fix position during reconstruction and retain rotation.")
     parser.add_argument("--panorama", action="store_true",
@@ -32,8 +34,14 @@ def main():
                         help="Use 2 cm voxels for dense fusion or 1 cm with --sparse")
     parser.add_argument("--min-depth-cm", type=int, metavar="N",
                         help="Ignore closer readings during reconstruction only (25 to 400 cm, e.g. 50)")
+    parser.add_argument("--moving-min-depth-cm", type=int, metavar="N",
+                        help="Override the depth cutoff for the added scan only (25 to 400 cm)")
     parser.add_argument("--no-open", action="store_true")
     args = parser.parse_args()
+    if args.add_scan and (not args.rebuild or args.panorama):
+        parser.error("--add-scan requires --rebuild and TSDF fusion")
+    if args.moving_min_depth_cm is not None and (not args.add_scan or not 25 <= args.moving_min_depth_cm <= 400):
+        parser.error("--moving-min-depth-cm requires --add-scan and a value from 25 to 400")
     if args.min_depth_cm is not None and not 25 <= args.min_depth_cm <= 400:
         parser.error("--min-depth-cm requires an integer from 25 to 400")
     if args.pivot and args.demo:
@@ -65,6 +73,10 @@ def main():
                        check=True, env=env)
     obj, html = base.with_suffix(".obj"), base.with_suffix(".html")
     command = [tool, scan, obj]
+    if args.add_scan:
+        command.extend(["--add-scan", *args.add_scan])
+        if args.moving_min_depth_cm is not None:
+            command.extend(["--moving-min-depth-cm", str(args.moving_min_depth_cm)])
     if args.sparse:
         command.append("--sparse")
     elif args.preserve_near:
@@ -82,7 +94,7 @@ def main():
     subprocess.run(command, check=True, env=env)
     with scan.open("rb") as f:
         simulated = f.read(4) == b"ATS1"
-    export(obj, html, room=True, simulated=simulated, scan=scan, pivot=args.pivot)
+    export(obj, html, room=True, simulated=simulated, scan=scan, pivot=args.pivot, additional=args.add_scan)
     print(f"Mesh: {obj}\nViewer: {html}")
     if not args.no_open:
         webbrowser.open(html.as_uri())
