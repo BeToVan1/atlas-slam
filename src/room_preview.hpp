@@ -7,7 +7,7 @@
 
 namespace atlas {
 // Preview the input depth without building or transmitting a second, live map.
-inline cv::Mat roomPanel(const DepthFrame& frame, TrackingState state, int saved) {
+inline cv::Mat roomPanel(const DepthFrame& frame, TrackingState state, int saved, bool pivot = false) {
     if (frame.width <= 0 || frame.height <= 0 ||
         frame.meters.size() != std::size_t(frame.width) * frame.height)
         throw std::invalid_argument("Invalid preview frame dimensions");
@@ -25,23 +25,25 @@ inline cv::Mat roomPanel(const DepthFrame& frame, TrackingState state, int saved
     auto text = [&](int x, int y, const std::string& value, cv::Scalar color) {
         cv::putText(panel, value, {x,y}, cv::FONT_HERSHEY_SIMPLEX, .57, color, 1, cv::LINE_AA);
     };
-    text(16, 33, "ATLAS   /   ROOM", mint);
+    text(16, 33, pivot ? "ATLAS   /   PIVOT" : "ATLAS   /   ROOM", mint);
     text(581, 33, std::to_string(saved) + " / 600 views saved", white);
     switch (state) {
-        case TrackingState::Waiting: text(215, 33, "Waiting for usable depth", amber); break;
+        case TrackingState::Waiting:
+            text(215, 33, pivot && saved ? "No depth  /  Turn slowly" : "Waiting for usable depth", amber); break;
         case TrackingState::Uncertain:
         case TrackingState::Lost: text(215, 33, "Paused  /  Return to last view", amber); break;
-        case TrackingState::RestartRequired: text(215, 33, "Tracking lost  /  Restart scan", amber); break;
-        default: text(215, 33, "Tracking  /  Move slowly", mint); break;
+        case TrackingState::RestartRequired:
+            text(215, 33, pivot ? "Gyro gap  /  Restart scan" : "Tracking lost  /  Restart scan", amber); break;
+        default: text(215, 33, pivot ? "Gyro ready  /  Turn slowly" : "Tracking  /  Move slowly", mint); break;
     }
     text(16, 583, "Depth   0.25 - 4 m      Black = no reading in range", white);
     text(600, 583, "Esc   Finish scan", mint);
     return panel;
 }
 
-inline bool showRoomPreview(const DepthFrame& frame, TrackingState state, int saved) {
+inline bool showRoomPreview(const DepthFrame& frame, TrackingState state, int saved, bool pivot = false) {
     const char* title = "ATLAS  /  Room recorder";
-    cv::imshow(title, roomPanel(frame, state, saved));
+    cv::imshow(title, roomPanel(frame, state, saved, pivot));
     const int key = cv::waitKey(1);
     return key != 27 && key != 'q' && cv::getWindowProperty(title, cv::WND_PROP_VISIBLE) >= 1;
 }

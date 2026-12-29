@@ -28,9 +28,10 @@ def main():
     for path in files:
         if not path.is_file():
             parser.error(f"Missing dependency {path}")
-    launcher = Path(__file__).with_name("Record.cmd").read_text(encoding="ascii")
     with ZipFile(args.output, "x", ZIP_DEFLATED, compresslevel=3) as bundle:
-        bundle.writestr("ATLAS/Record.cmd", launcher.replace("\n", "\r\n"))
+        for name in ("Record.cmd", "Pivot.cmd"):
+            launcher = Path(__file__).with_name(name).read_text(encoding="ascii")
+            bundle.writestr("ATLAS/" + name, launcher.replace("\n", "\r\n"))
         for path in files:
             bundle.write(path, "ATLAS/bin/" + path.name)
 

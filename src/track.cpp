@@ -1,6 +1,7 @@
 #include "voxel_map.hpp"
 #include <filesystem>
 #include "tracker3d.hpp"
+#include "pivot_tracker.hpp"
 #include "room_scan.hpp"
 #include "rotation3d.hpp"
 #include "recording.hpp"
@@ -54,18 +55,19 @@ void sendFrame(std::uint64_t sequence, const atlas::Estimate& result, const atla
 
 int main(int argc, char** argv) try {
     bool live = false, viewer = false, customWidth = false, timing = false;
-    bool stationaryReplay = false, preview = false;
+    bool stationaryReplay = false, preview = false, pivot = false;
     int minFrames = 0, confirmWindow = 0;
     std::string subpixel;
     double width = 0.10, icpVoxel = 0, maxDepth = 0;
     std::string input, output, roomPath;
-    const char* usage = "Usage: atlas_track --live --room-preview --room scan.room | atlas_track [--room scan.room] [--live --viewer [--max-depth meters] [--min-frames N] [--confirm-window N] [--subpixel off|3]] [--timing] [--stationary-replay] [--icp-voxel meters] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
+    const char* usage = "Usage: atlas_track --live --room-preview [--pivot] --room scan.room | atlas_track [--room scan.room] [--live --viewer [--max-depth meters] [--min-frames N] [--confirm-window N] [--subpixel off|3]] [--timing] [--stationary-replay] [--icp-voxel meters] [--viewer] [--export map.ply [--voxel meters]] [recording.atlas]";
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--live") live = true;
         else if (arg == "--room" && i + 1 < argc && roomPath.empty()) roomPath = argv[++i];
         else if (arg == "--viewer") viewer = true;
         else if (arg == "--room-preview") preview = true;
+        else if (arg == "--pivot") pivot = true;
         else if (arg == "--stationary-replay") stationaryReplay = true;
         else if (arg == "--timing") timing = true;
         else if (arg == "--subpixel" && i + 1 < argc && subpixel.empty()) {
@@ -116,6 +118,7 @@ int main(int argc, char** argv) try {
     }
     // Playback already contains depth values computed by the camera.
     if (!subpixel.empty() && (!live || !input.empty())) throw std::invalid_argument(usage);
+    if (pivot && (!preview || !input.empty() || timing || icpVoxel)) throw std::invalid_argument(usage);
     if (preview) {
         if (!live || viewer || roomPath.empty() || maxDepth || minFrames || confirmWindow)
             throw std::invalid_argument(usage);
@@ -159,6 +162,7 @@ int main(int argc, char** argv) try {
     std::unique_ptr<atlas::RoomScan> room;
     if (!roomPath.empty()) room = std::make_unique<atlas::RoomScan>(roomPath);
     atlas::LiveRotation rotation;
+    atlas::PivotTracker pivotTracker;
     atlas::Tracker3D tracker(icpVoxel, atlas::YawMode::InitialGuess,
         keyframes ? atlas::ReferenceMode::Keyframe : atlas::ReferenceMode::PreviousFrame,
         keyframes ? .30 : .40);
@@ -180,7 +184,8 @@ int main(int argc, char** argv) try {
         std::optional<Eigen::Quaterniond> turn;
         if (liveOak) turn = rotation.next(frame->gyro.get());
         if (stationaryReplay) turn = Eigen::Quaterniond::Identity();
-        const auto result = keyframes ? tracker.updateWithRotation(*frame, turn)
+        const auto result = pivot ? pivotTracker.update(*frame, turn)
+                            : keyframes ? tracker.updateWithRotation(*frame, turn)
                                       : tracker.update(*frame, frame->yawRadians);
         if (timing) {
             totalMs += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
@@ -197,9 +202,10 @@ int main(int argc, char** argv) try {
         }
 #ifdef ATLAS_WITH_DEPTHAI
         if (preview) {
-            if (!atlas::showRoomPreview(*frame, result.state, room->savedViews())) break;
+            if (!atlas::showRoomPreview(*frame, result.state, room->savedViews(), pivot)) break;
             if (result.state == atlas::TrackingState::RestartRequired) {
-                std::cerr << "Tracking lost. Start a new scan to continue.\n";
+                std::cerr << "Recording stopped (" << result.rejection
+                          << "). Start a new scan to continue.\n";
                 break;
             }
             continue;
