@@ -28,8 +28,12 @@ def main():
                         help="Check depth against neighboring views before fusing overlapping scans")
     parser.add_argument("--fine", action="store_true",
                         help="Use 2 cm voxels instead of 3.125 cm for offline fusion (about 3.8x grid memory)")
+    parser.add_argument("--min-depth-cm", type=int, metavar="N",
+                        help="Ignore closer readings during reconstruction only (25 to 400 cm, e.g. 50)")
     parser.add_argument("--no-open", action="store_true")
     args = parser.parse_args()
+    if args.min_depth_cm is not None and not 25 <= args.min_depth_cm <= 400:
+        parser.error("--min-depth-cm requires an integer from 25 to 400")
     if args.pivot and args.demo:
         parser.error("The demo camera moves between positions. Use --pivot only for turns in place.")
     if args.panorama and (not args.pivot or args.fine or args.consensus or args.preserve_near):
@@ -67,6 +71,8 @@ def main():
         command.append("--panorama")
     if args.fine:
         command.append("--fine")
+    if args.min_depth_cm is not None:
+        command.extend(["--min-depth-cm", str(args.min_depth_cm)])
     subprocess.run(command, check=True, env=env)
     with scan.open("rb") as f:
         simulated = f.read(4) == b"ATS1"

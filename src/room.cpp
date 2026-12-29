@@ -11,6 +11,7 @@
 #include <open3d/io/TriangleMeshIO.h>
 #include <open3d/pipelines/integration/UniformTSDFVolume.h>
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <iostream>
 #include <string>
@@ -187,7 +188,7 @@ struct CheckOptions {
 };
 
 void reconstruct(const std::string& path, const std::string& output, FusionMode mode,
-                 bool pivot, bool fine, CheckOptions check = {}) {
+                 bool pivot, bool fine, CheckOptions check = {}, int minDepthCm = 0) {
     const bool consensus = mode == FusionMode::Consensus || mode == FusionMode::PreserveNear;
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open room capture");
@@ -207,6 +208,9 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     Intrinsics k{fx,fy,cx,cy};
     FirstView first{w,h,k};  // Use the original lens even when fusing reduced images.
     std::vector<std::uint16_t> mm(w*h);
+    const int minDepthMm = minDepthCm * 10;
+    if (minDepthMm)
+        std::cout << "Minimum input depth: " << minDepthCm << " cm\n";
     bool haveFrame = false;
     std::uint64_t last = 0;
     auto readFrame = [&]() -> Pose3D {
@@ -223,6 +227,12 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
         if (pivot) pose.translation().setZero();
         if (!haveFrame) first.worldToCamera = pose.inverse();
         in.read(reinterpret_cast<char*>(mm.data()), mm.size()*sizeof(mm[0]));
+        // Mask the in-memory copy before any patch averages or neighbor checks.
+        // Zero means unknown, so a rejected sample cannot create a surface.
+        if (minDepthMm) {
+            for (auto& depth : mm)
+                if (depth < minDepthMm) depth = 0;
+        }
         haveFrame = true;
         return pose;
     };
@@ -321,7 +331,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
 
 int main(int argc, char** argv) try {
     FusionMode mode = FusionMode::Standard;
-    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--panorama] [--pivot] [--fine] | --demo scan.room | --stationary-check clip.atlas new_folder [--compare-cleanup|--compare-truncation]";
+    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--panorama] [--pivot] [--fine] [--min-depth-cm N] | --demo scan.room | --stationary-check clip.atlas new_folder [--compare-cleanup|--compare-truncation]";
     if (argc >= 2 && std::string(argv[1]) == "--stationary-check") {
         const bool compareCleanup = argc == 5 && std::string(argv[4]) == "--compare-cleanup";
         const bool compareTruncation = argc == 5 && std::string(argv[4]) == "--compare-truncation";
@@ -348,10 +358,18 @@ int main(int argc, char** argv) try {
         throw std::invalid_argument(usage);
     bool pivot = false;
     bool fine = false;
+    int minDepthCm = 0;
     for (int i = 3; i < argc; ++i) {
         const std::string flag(argv[i]);
         if (flag == "--pivot" && !pivot) pivot = true;
         else if (flag == "--fine" && !fine) fine = true;
+        else if (flag == "--min-depth-cm" && !minDepthCm && i + 1 < argc) {
+            const std::string value(argv[++i]);
+            const char* end = value.data() + value.size();
+            const auto result = std::from_chars(value.data(), end, minDepthCm);
+            if (result.ec != std::errc{} || result.ptr != end || minDepthCm < 25 || minDepthCm > 400)
+                throw std::invalid_argument("--min-depth-cm requires an integer from 25 to 400");
+        }
         else if (flag == "--panorama" && mode == FusionMode::Standard) mode = FusionMode::Panorama;
         else if (flag == "--consensus" && mode == FusionMode::Standard) mode = FusionMode::Consensus;
         else if (flag == "--preserve-near" && mode == FusionMode::Standard) mode = FusionMode::PreserveNear;
@@ -364,7 +382,7 @@ int main(int argc, char** argv) try {
         const std::filesystem::path out(argv[2]);
         if (out.extension() != ".obj" || std::filesystem::exists(out))
             throw std::invalid_argument("Choose a new .obj path");
-        reconstruct(argv[1],argv[2],mode,pivot,fine);
+        reconstruct(argv[1],argv[2],mode,pivot,fine,{},minDepthCm);
     }
 } catch (const std::ios_base::failure&) {
     std::cerr << "Incomplete room capture or I/O error\n";

@@ -202,6 +202,39 @@ class RoomTests(unittest.TestCase):
         self.assertGreater(np.abs(xyz[:, 0]).min(), .15)
         self.assertLess(np.ptp(xyz[faces, 0], axis=1).max(), .15)
 
+    def test_minimum_depth_masks_only_closer_samples_before_fusion(self):
+        # Two equal patches straddle the exact 50 cm cutoff by one millimeter.
+        depth = np.full((120, 160), 500, dtype="<u2")
+        depth[:, :80] = 499
+        with self.scan.open("wb") as f:
+            f.write(struct.pack("<4sii4d", b"ATR1", 160, 120, 100, 100, 79.5, 59.5))
+            for seq in range(4):
+                f.write(struct.pack("<Q12d", seq, *np.eye(3, 4).ravel()))
+                f.write(depth.tobytes())
+        original = self.scan.read_bytes()
+        for mode in ([], ["--preserve-near"]):
+            for cutoff in ([], ["--min-depth-cm", "50"]):
+                with self.subTest(mode=mode, cutoff=cutoff):
+                    out = self.scan.with_name(f"wall{len(mode)}{len(cutoff)}.obj")
+                    result = self.run_tool(ROOM, self.scan, out, *mode, *cutoff)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    xyz, _, _ = read_obj(out)
+                    self.assertGreater(xyz[:, 0].max(), .30)
+                    if cutoff:
+                        self.assertIn(b"In-range pixels: 50%", result.stdout)
+                        self.assertGreater(xyz[:, 0].min(), -.03)
+                    else:
+                        self.assertLess(xyz[:, 0].min(), -.30)
+        self.assertEqual(self.scan.read_bytes(), original)
+
+    def test_invalid_minimum_depth_is_rejected_before_loading(self):
+        for args in [[], ["24"], ["401"], ["50.5"], ["50cm"], ["50", "--min-depth-cm", "60"]]:
+            with self.subTest(args=args):
+                result = self.run_tool(ROOM, self.scan, self.obj, "--min-depth-cm", *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"--min-depth-cm", result.stderr)
+                self.assertFalse(self.obj.exists())
+
     def test_preserve_near_retains_confirmed_foreground(self):
         # Four views measure a close surface. Six give a conflicting background
         # reading there. The rest of the frame consistently sees the far wall.
