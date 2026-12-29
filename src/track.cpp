@@ -196,9 +196,13 @@ int main(int argc, char** argv) try {
             }
         }
         ++count;
-        if (room && result.accepted() && !room->sample(*frame, result.pose)) {
-            std::cerr << "Room scan reached 600 saved views.\n";
-            break;
+        if (room && result.accepted()) {
+            const bool spaceLeft = pivot ? room->samplePivot(*frame, result.pose)
+                                         : room->sample(*frame, result.pose);
+            if (!spaceLeft) {
+                std::cerr << "Room scan reached 600 saved views.\n";
+                break;
+            }
         }
 #ifdef ATLAS_WITH_DEPTHAI
         if (preview) {

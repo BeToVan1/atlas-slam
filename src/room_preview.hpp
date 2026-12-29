@@ -34,7 +34,7 @@ inline cv::Mat roomPanel(const DepthFrame& frame, TrackingState state, int saved
         case TrackingState::Lost: text(215, 33, "Paused  /  Return to last view", amber); break;
         case TrackingState::RestartRequired:
             text(215, 33, pivot ? "Gyro gap  /  Restart scan" : "Tracking lost  /  Restart scan", amber); break;
-        default: text(215, 33, pivot ? "Gyro ready  /  Turn slowly" : "Tracking  /  Move slowly", mint); break;
+        default: text(215, 33, pivot ? "Gyro ready  /  0.7 deg spacing" : "Tracking  /  Move slowly", mint); break;
     }
     text(16, 583, "Depth   0.25 - 4 m      Black = no reading in range", white);
     text(600, 583, "Esc   Finish scan", mint);

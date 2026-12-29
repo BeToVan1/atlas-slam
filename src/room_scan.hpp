@@ -21,6 +21,18 @@ public:
 
     int savedViews() const noexcept { return count; }
 
+    // Keep measuring every turn in PivotTracker. Only the disk writes are
+    // spaced out. A steady 360-degree sweep needs at most 3 + 514 views.
+    bool samplePivot(const DepthFrame& frame, const Pose3D& pose) {
+        constexpr double spacingDegrees = 0.7;
+        const double spacing = spacingDegrees * std::acos(-1.) / 180.;
+        // Compare rotations directly so crossing +/-180 degrees is continuous.
+        const Eigen::AngleAxisd delta(anchor.linear().transpose() * pose.linear());
+        if (count >= 3 && delta.angle() < spacing) return true;
+        anchor = pose;
+        return add(frame, pose);
+    }
+
     // Multiple observations help fill stereo dropouts. Limit the number of
     // near-identical views so a long pause cannot dominate the reconstruction.
     bool sample(const DepthFrame& frame, const Pose3D& pose) {

@@ -1,5 +1,6 @@
 #include "room_preview.hpp"
 #include "pivot_tracker.hpp"
+#include "room_scan.hpp"
 #include <limits>
 
 int main() {
@@ -41,4 +42,26 @@ int main() {
     // A gyro gap is different. Even later valid turns cannot bridge it.
     if (tracker.update(wall, std::nullopt).state != TrackingState::RestartRequired ||
         tracker.update(wall, yaw).accepted()) return 11;
+
+    // Simulate a pause, a slow revolution in each direction and a return
+    // across the +/-180 degree boundary. Count real writes to the .room file.
+    for (int sign : {-1, 1}) {
+        const auto path = std::filesystem::path("test-pivot-spacing.room");
+        {
+            atlas::RoomScan scan(path);
+            auto save = [&](double degrees) {
+                ++wall.sequence;
+                return scan.samplePivot(wall, atlas::cameraPose(
+                    Eigen::Vector3d::Zero(), sign * degrees, 0, 0));
+            };
+            for (int i = 0; i < 1200; ++i) if (!save(0)) return 12;
+            if (scan.savedViews() != 3 || !save(.6) || scan.savedViews() != 3) return 13;
+            for (int i = 1; i <= 450; ++i) {
+                if (!save(i * .8) || !save(i * .8) || scan.savedViews() != 3 + i) return 14;
+            }
+        }
+        const auto bytes = std::filesystem::file_size(path);
+        std::filesystem::remove(path);
+        if (bytes != 44 + 453 * (104 + 2 * wall.meters.size())) return 15;
+    }
 }

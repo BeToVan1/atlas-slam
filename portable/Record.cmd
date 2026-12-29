@@ -10,8 +10,10 @@ if /i "%~1"=="pivot" (
     set "mode=--pivot"
     set "scan=scans\pivot_%RANDOM%_%RANDOM%.room"
     echo ATLAS fixed-position recorder
-    echo Rest the camera over the swivel center. Leave it untouched until Gyro ready.
-    echo Turn slowly in place. Do not walk or slide the chair.
+    echo Secure the camera and leave it untouched until Gyro ready.
+    echo Turn slowly in one direction. Do not walk or slide the chair.
+    echo After 3 views, saving waits for at least 0.7 degrees of rotation.
+    echo Stop when the starting view comes back into sight at the same angle.
 ) else (
     set "scan=scans\room_%RANDOM%_%RANDOM%.room"
     echo ATLAS room recorder
