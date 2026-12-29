@@ -180,9 +180,14 @@ void writeMesh(std::shared_ptr<o3::geometry::TriangleMesh> mesh, const std::stri
 
 enum class FusionMode { Standard, Consensus, PreserveNear, Panorama };
 
+struct CheckOptions {
+    const atlas::StationaryCheck* trial = nullptr;
+    bool compareCleanup = false;
+    int truncationCm = 10;
+};
+
 void reconstruct(const std::string& path, const std::string& output, FusionMode mode,
-                 bool pivot, bool fine, const atlas::StationaryCheck* trial = nullptr,
-                 bool compareCleanup = false) {
+                 bool pivot, bool fine, CheckOptions check = {}) {
     const bool consensus = mode == FusionMode::Consensus || mode == FusionMode::PreserveNear;
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open room capture");
@@ -244,12 +249,13 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     const o3::camera::PinholeCameraIntrinsic lens(width,height,k.fx,k.fy,k.cx,k.cy);
     o3::geometry::RGBDImage image;
     image.depth_.Prepare(width,height,1,sizeof(float));
-    // Same 8 m cube and 10 cm truncation band. Only the voxel spacing changes.
+    // Truncation changes the distance calculation, not the number of voxels.
     constexpr int defaultResolution = 256;
     const int resolution = fine ? 400 : defaultResolution;
+    const double truncationMeters = check.truncationCm / 100.0;
     std::cout << "TSDF grid: " << resolution << " per axis, " << 800. / resolution
-              << " cm voxels\n";
-    fusion::UniformTSDFVolume volume(8., resolution, .10, fusion::TSDFVolumeColorType::NoColor,
+              << " cm voxels, " << check.truncationCm << " cm truncation\n";
+    fusion::UniformTSDFVolume volume(8., resolution, truncationMeters, fusion::TSDFVolumeColorType::NoColor,
                                      Eigen::Vector3d(-4,-4,-4));
     const auto cells = volume.voxels_.size();
     const auto bytesPerCell = sizeof(volume.voxels_[0]);
@@ -300,32 +306,41 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     // A fixed surface area produces roughly scale^2 times as many triangles.
     const double scale = double(resolution) / defaultResolution;
     const auto minTriangles = static_cast<std::size_t>(std::lround(80 * scale * scale));
-    if (compareCleanup) {
+    if (check.compareCleanup) {
         const std::filesystem::path base(output);
         for (const int limit : {0, 20, 80}) {
             // Pruning mutates the mesh. Each trial needs the same original triangles.
             auto copy = std::make_shared<o3::geometry::TriangleMesh>(*mesh);
             const auto file = base.stem().string() + "_min" + std::to_string(limit) + ".obj";
-            writeMesh(copy, (base.parent_path()/file).string(), count, limit, first, trial);
+            writeMesh(copy, (base.parent_path()/file).string(), count, limit, first, check.trial);
         }
     }
-    writeMesh(mesh, output, count, minTriangles, first, trial);
+    writeMesh(mesh, output, count, minTriangles, first, check.trial);
 }
 }
 
 int main(int argc, char** argv) try {
     FusionMode mode = FusionMode::Standard;
-    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--panorama] [--pivot] [--fine] | --demo scan.room | --stationary-check clip.atlas new_folder [--compare-cleanup]";
+    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--panorama] [--pivot] [--fine] | --demo scan.room | --stationary-check clip.atlas new_folder [--compare-cleanup|--compare-truncation]";
     if (argc >= 2 && std::string(argv[1]) == "--stationary-check") {
         const bool compareCleanup = argc == 5 && std::string(argv[4]) == "--compare-cleanup";
-        if (argc != 4 && !compareCleanup) throw std::invalid_argument(usage);
+        const bool compareTruncation = argc == 5 && std::string(argv[4]) == "--compare-truncation";
+        if (argc != 4 && !compareCleanup && !compareTruncation) throw std::invalid_argument(usage);
         const std::filesystem::path folder(argv[3]);
         const auto trial = atlas::prepareStationaryCheck(argv[2], folder);
         trial.scoreMedian();
         for (const std::string name : {"fixed", "icp"}) {
-            // Keep the 2 cm volume and foreground filter identical in both runs.
-            reconstruct((folder/(name+".room")).string(), (folder/(name+".obj")).string(),
-                        FusionMode::PreserveNear, false, true, &trial, compareCleanup);
+            const auto scan = (folder/(name+".room")).string();
+            reconstruct(scan, (folder/(name+".obj")).string(),
+                        FusionMode::PreserveNear, false, true, {&trial, compareCleanup});
+            if (compareTruncation) {
+                // Reuse the saved poses. Build one fresh volume at a time.
+                for (const int cm : {4, 6, 14}) {
+                    const auto file = name + "_trunc" + std::to_string(cm) + "cm.obj";
+                    reconstruct(scan, (folder/file).string(),
+                                FusionMode::PreserveNear, false, true, {&trial, false, cm});
+                }
+            }
         }
         return 0;
     }

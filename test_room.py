@@ -27,9 +27,8 @@ class RoomTests(unittest.TestCase):
         return subprocess.run(command, capture_output=True, timeout=40,
                               env=dict(os.environ, OMP_NUM_THREADS="4"))
 
-    def test_stationary_check_uses_matching_frames_and_scores_only_holdout(self):
+    def stationary_clip(self):
         clip = self.scan.with_suffix(".atlas")
-        folder = self.scan.parent / "trial"
         y, x = np.indices((80, 120))
         # Front wall, side wall and floor constrain the camera pose.
         wall = np.minimum(1.25, 100 * .42 / np.maximum(59.5-x, 1))
@@ -50,6 +49,30 @@ class RoomTests(unittest.TestCase):
                     depth[23:38, 62:104] = 1.25 if i == 4 else 3.
                 f.write(depth.astype("<f8").tobytes())
             f.write(b"E")
+        return clip
+
+    def test_truncation_comparison_keeps_grid_and_evaluation_fixed(self):
+        clip = self.stationary_clip()
+        folder = self.scan.parent / "trial"
+        command = (ROOM, "--stationary-check", clip, folder, "--compare-truncation")
+        self.assertNotEqual(self.run_tool(*command, "--compare-cleanup").returncode, 0)
+        self.assertFalse(folder.exists())
+        result = self.run_tool(*command)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count(b"TSDF voxel storage: 64000000 x "), 8)
+        for cm in (4, 6, 10, 14):
+            grid = f"2 cm voxels, {cm} cm truncation".encode()
+            self.assertEqual(result.stdout.count(grid), 2)
+            for mode in ("fixed", "icp"):
+                name = mode if cm == 10 else f"{mode}_trunc{cm}cm"
+                self.assertTrue((folder / (name + ".obj")).is_file())
+                self.assertIn(f"{name} min_triangles=195 ".encode(), result.stdout)
+                self.assertIn(f"{name}: samples=1260 coverage=100% within_10cm=50%".encode(),
+                              result.stdout)
+
+    def test_stationary_check_uses_matching_frames_and_scores_only_holdout(self):
+        clip = self.stationary_clip()
+        folder = self.scan.parent / "trial"
         result = self.run_tool(ROOM, "--stationary-check", clip, folder, "--compare-cleanup")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b"Used 7/8 training frames, held out 2", result.stdout)
