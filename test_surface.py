@@ -66,11 +66,42 @@ class SurfaceTests(unittest.TestCase):
                 f.write(z.astype("<f8").tobytes())
             f.write(b"E")
 
-    def reconstruct(self, crop=(0, 0, 64, 48), near=.5, far=2, align=False):
+    def reconstruct(self, crop=(0, 0, 64, 48), near=.5, far=2, align=False, adaptive=False):
         args = [EXE, self.clip, self.mesh, *map(str, crop), str(near), str(far)]
         if align:
             args.append("--align")
+        if adaptive:
+            args.append("--adaptive-edges")
         return subprocess.run(args, capture_output=True, text=True, timeout=20)
+
+    def test_adaptive_edges_use_nearest_depth_and_cap(self):
+        # Two flat halves. Joining the seam adds two triangles for each row of quads.
+        for front, gap, adaptive, joined in [
+            (1., .035, True, False),   # Retain the near-field limit.
+            (2., .035, True, True),    # 4 cm at 2 m.
+            (2., .041, True, False),   # The farther side would permit this jump.
+            (3., .07, False, False),   # Default still rejects it.
+            (3., .07, True, True),     # Can also bridge a real 7 cm step.
+            (4., .09, True, False),    # The 8 cm cap blocks larger jumps.
+        ]:
+            with self.subTest(front=front, gap=gap, adaptive=adaptive):
+                frames = np.full((3, 48, 64), front)
+                frames[:, :, 32:] += gap
+                self.record(frames)
+                result = self.reconstruct(far=5, adaptive=adaptive)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                _, _, triangles = read_obj(self.mesh)
+                self.assertEqual(len(triangles), 2 * 47 * (63 if joined else 62))
+                self.mesh.unlink()
+
+    def test_adaptive_edges_preserve_missing_depth(self):
+        frames = np.full((3, 48, 64), 3.)
+        frames[:, :, 32] = 0
+        self.record(frames)
+        result = self.reconstruct(far=5, adaptive=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _, _, triangles = read_obj(self.mesh)
+        self.assertEqual(len(triangles), 2 * 47 * 61)
 
     def test_alignment_follows_a_post_in_a_room(self):
         # Camera slides right 1 cm per frame. A post at 1 m shifts left

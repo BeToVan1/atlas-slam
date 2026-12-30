@@ -81,7 +81,16 @@ std::vector<float> consensus(const std::vector<DepthFrame>& frames, Crop crop) {
     return result;
 }
 
-std::shared_ptr<o3::geometry::TriangleMesh> reconstruct(const std::vector<DepthFrame>& frames, Crop crop) {
+// A fixed disparity error gives roughly quadratic depth error. The coefficient
+// and 8 cm ceiling are experimental. Use the closest vertex so a distant
+// background can't raise the tolerance for a foreground object.
+double triangleLimit(double nearestMeters, bool adaptive) {
+    if (!adaptive) return .03;
+    return std::clamp(.01 * nearestMeters * nearestMeters, .03, .08);
+}
+
+std::shared_ptr<o3::geometry::TriangleMesh> reconstruct(const std::vector<DepthFrame>& frames,
+                                                       Crop crop, bool adaptive) {
     const auto& f = frames.front();
     const auto& k = f.intrinsics;
     const auto stable = consensus(frames, crop);
@@ -124,7 +133,10 @@ std::shared_ptr<o3::geometry::TriangleMesh> reconstruct(const std::vector<DepthF
         return ids[a] < 0 || ids[b] < 0 ? 1. : std::abs(depth[a]-depth[b]);
     };
     auto face = [&](int a, int b, int c) {
-        if (std::max({edge(a,b),edge(b,c),edge(c,a)}) <= .03)
+        if (ids[a] < 0 || ids[b] < 0 || ids[c] < 0) return;
+        const auto nearest = std::min({depth[a], depth[b], depth[c]});
+        const auto farthest = std::max({depth[a], depth[b], depth[c]});
+        if (farthest - nearest <= triangleLimit(nearest, adaptive))
             mesh->triangles_.emplace_back(ids[a],ids[b],ids[c]);
     };
     for (int y = 1; y < f.height; ++y) {
@@ -153,8 +165,15 @@ std::shared_ptr<o3::geometry::TriangleMesh> reconstruct(const std::vector<DepthF
 }
 
 int main(int argc, char** argv) try {
-    const bool align = argc == 10 && std::string(argv[9]) == "--align";
-    if (argc != 9 && !align) throw std::invalid_argument("Usage: atlas_surface clip.atlas output.obj left top right bottom near_m far_m [--align]");
+    constexpr auto usage = "Usage: atlas_surface clip.atlas output.obj left top right bottom near_m far_m [--align] [--adaptive-edges]";
+    if (argc < 9) throw std::invalid_argument(usage);
+    bool align = false, adaptive = false;
+    for (int i = 9; i < argc; ++i) {
+        const std::string option(argv[i]);
+        if (option == "--align" && !align) align = true;
+        else if (option == "--adaptive-edges" && !adaptive) adaptive = true;
+        else throw std::invalid_argument(usage);
+    }
     const std::filesystem::path out(argv[2]);
     if (out.extension() != ".obj" || std::filesystem::exists(out))
         throw std::invalid_argument("Choose a new .obj file.");
@@ -182,7 +201,7 @@ int main(int argc, char** argv) try {
         crop.left >= crop.right || crop.top >= crop.bottom || !(crop.nearM >= .1 && crop.nearM < crop.farM && crop.farM <= 5))
         throw std::invalid_argument("Invalid pixel crop or depth range (0.1 to 5 m).");
     if (align) alignFrames(frames);
-    auto mesh = reconstruct(frames, crop);
+    auto mesh = reconstruct(frames, crop, adaptive);
     if (!o3::io::WriteTriangleMesh(out.string(), *mesh, false, false, true, false, false))
         throw std::runtime_error("Mesh export failed.");
     std::cout << frames.size() << " frames, " << mesh->vertices_.size() << " vertices, "
