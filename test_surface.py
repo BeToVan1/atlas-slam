@@ -1,4 +1,5 @@
 """Exercise the actual C++ surface path with known depth steps and dropouts."""
+import base64
 from pathlib import Path
 import struct
 import subprocess
@@ -6,11 +7,47 @@ import tempfile
 import unittest
 
 import numpy as np
+from PIL import Image
 
-from surface_view import export, read_obj
+from surface_view import export, read_obj, registered_colors
 
 
 EXE = Path(__file__).parent / "build/live/Release/atlas_surface.exe"
+
+
+class ColorTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.clip = Path(temp.name) / "anchor.atlas"
+        self.rgb = self.clip.with_suffix(".png")
+        self.image = np.arange(5*7*3, dtype=np.uint8).reshape(5, 7, 3)
+        Image.fromarray(self.image).save(self.rgb)
+        self.clip.write_bytes(b"ATLAS01\0F" + struct.pack("<Qii4d", 0, 7, 5, 4, 2, 3, 2)
+                              + np.ones((5, 7), dtype="<f8").tobytes() + b"E")
+
+    def test_registered_pixels_and_export(self):
+        obj = self.clip.with_suffix(".obj")
+        obj.write_text("v 0 0 -1\nv 1 1 -2\nv -.5 0 -1\n" + "vn 0 0 1\n"*3 + "f 1 2 3\n")
+        html = obj.with_suffix(".html")
+        export(obj, html, rgb=self.rgb, reference=self.clip)
+        expected = self.image[[2, 1, 2], [3, 5, 1]]
+        payload = base64.b64encode(expected.tobytes()).decode("ascii")
+        self.assertIn(f"decode('{payload}',Uint8Array)", html.read_text(encoding="utf-8"))
+
+    def test_rejects_wrong_grid_and_invalid_projections(self):
+        for point in ([0, 0, 0], [0, 0, 1], [-1, 0, -1], [0, -2, -1]):
+            with self.subTest(point=point), self.assertRaises(ValueError):
+                registered_colors(np.array([point]), self.rgb, self.clip)
+        Image.fromarray(self.image[:-1]).save(self.rgb)
+        with self.assertRaisesRegex(ValueError, "frame size"):
+            registered_colors(np.array([[0, 0, -1]]), self.rgb, self.clip)
+
+    def test_requires_a_single_view_with_calibration(self):
+        for args in (dict(rgb=self.rgb), dict(reference=self.clip),
+                     dict(rgb=self.rgb, reference=self.clip, room=True)):
+            with self.assertRaises(ValueError):
+                export(self.clip.with_suffix(".obj"), self.clip.with_suffix(".html"), **args)
 
 
 @unittest.skipUnless(EXE.exists(), "Build atlas_surface in the live Release build")
@@ -90,7 +127,7 @@ class SurfaceTests(unittest.TestCase):
         self.assertEqual(original, self.mesh.read_bytes())
         html = self.mesh.with_suffix(".html")
         export(self.mesh, html)
-        for key in ["@VERTICES@", "@TRIANGLES@", "@NORMALS@"]:
+        for key in ["@VERTICES@", "@TRIANGLES@", "@NORMALS@", "@RGB@"]:
             self.assertNotIn(key, html.read_text(encoding="utf-8"))
         with self.assertRaises(FileExistsError):
             export(self.mesh, html)

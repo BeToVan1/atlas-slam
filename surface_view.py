@@ -73,9 +73,42 @@ def camera_path(scan, pivot=False, additional=None):
     return path
 
 
-def export(source, output, *, room=False, simulated=False, scan=None, pivot=False, additional=None):
+def registered_colors(xyz, rgb, reference):
+    """Sample an RGB image already aligned to the first depth frame's pixel grid."""
+    from PIL import Image
+
+    with reference.open("rb") as stream:
+        if stream.read(9) != b"ATLAS01\0F":
+            raise ValueError("Expected the original ATLAS depth clip")
+        header = stream.read(48)
+        if len(header) != 48:
+            raise ValueError("Incomplete reference frame header")
+        _, width, height, fx, fy, cx, cy = struct.unpack("<Qii4d", header)
+    if not np.isfinite([fx, fy, cx, cy]).all() or min(fx, fy) <= 0:
+        raise ValueError("Invalid reference calibration")
+
+    # atlas_surface writes OBJ coordinates with Y up and the camera looking down -Z.
+    depth = -xyz[:, 2]
+    if np.any(depth <= 0):
+        raise ValueError("Expected vertices in front of the reference camera")
+    col = np.rint(cx + fx * xyz[:, 0] / depth)
+    row = np.rint(cy - fy * xyz[:, 1] / depth)
+    if not ((col >= 0) & (col < width) & (row >= 0) & (row < height)).all():
+        raise ValueError("Mesh projects outside the reference image")
+    with Image.open(rgb) as image:
+        if image.size != (width, height):
+            raise ValueError("RGB must match the full reference frame size")
+        return np.asarray(image.convert("RGB"))[row.astype(int), col.astype(int)]
+
+
+def export(source, output, *, room=False, simulated=False, scan=None, pivot=False, additional=None,
+           rgb=None, reference=None):
     if output.suffix.lower() != ".html":
         raise ValueError("Use an .html destination")
+    if (rgb is None) != (reference is None):
+        raise ValueError("Provide both --rgb and --reference")
+    if rgb is not None and (room or scan or additional):
+        raise ValueError("Registered color requires a single camera-local surface")
     page = Path(__file__).with_name("surface_template.html").read_text(encoding="utf-8")
     page = page.replace("@ROOM@", "true" if room else "false")
     path = camera_path(scan, pivot, additional) if scan else None
@@ -85,7 +118,13 @@ def export(source, output, *, room=False, simulated=False, scan=None, pivot=Fals
     if room:
         label = "SIMULATED ROOM" if simulated else "ROOM SCAN"
         page = page.replace("Surface inspector", "Room inspector").replace("FIXED VIEWPOINT", label)
-    for key, data in zip(("VERTICES", "NORMALS", "TRIANGLES"), read_obj(source)):
+    mesh = read_obj(source)
+    colors = b""
+    if rgb is not None:
+        colors = registered_colors(mesh[0], rgb, reference).tobytes()
+        page = page.replace("FIXED VIEWPOINT", "REGISTERED RGB-D")
+    page = page.replace("@RGB@", base64.b64encode(colors).decode("ascii"))
+    for key, data in zip(("VERTICES", "NORMALS", "TRIANGLES"), mesh):
         page = page.replace("@" + key + "@", base64.b64encode(data.tobytes()).decode("ascii"))
     with output.open("x", encoding="utf-8") as out:
         out.write(page)
@@ -95,5 +134,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--rgb", type=Path, help="Color image registered to the first depth frame")
+    parser.add_argument("--reference", type=Path, help="Original .atlas depth clip for --rgb")
     args = parser.parse_args()
-    export(args.source, args.output)
+    export(args.source, args.output, rgb=args.rgb, reference=args.reference)

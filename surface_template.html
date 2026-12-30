@@ -24,6 +24,7 @@ footer{border-top:1px solid #213748;font-size:13px;justify-content:space-between
 </style></head>
 <body><header><strong>ATLAS</strong><h1>Surface inspector</h1>
 <nav><button id="camera" hidden aria-pressed="false">Camera view</button><button aria-pressed="true" id="solid">Surface</button><button aria-pressed="false" id="points">Points</button>
+<button id="rgb" hidden aria-pressed="true">Camera color</button>
 <button id="inside" hidden aria-pressed="true">Cutaway</button><button id="reset">Reset view</button></nav></header>
 <main><canvas aria-label="Interactive 3D depth mesh" tabindex="0"></canvas>
 <canvas hidden id="perspective" aria-label="Mesh projected from the selected camera pose"></canvas>
@@ -43,6 +44,8 @@ function start(){
 
  const decode=(str,T)=>new T(Uint8Array.from(atob(str),c=>c.charCodeAt(0)).buffer);
  const pos=decode('@VERTICES@',Float32Array),norm=decode('@NORMALS@',Float32Array),idx=decode('@TRIANGLES@',Uint32Array);
+ const rgb=decode('@RGB@',Uint8Array);
+ let useRgb=rgb.length>0;
  const path=@PATH@;
  const world=path ? pos.slice() : null;
  const fmt=n=>n.toLocaleString('en-US');
@@ -53,6 +56,16 @@ function start(){
  for(let i=0;i<pos.length;i++)pos[i]=(pos[i]-(hi[i%3]+lo[i%3])/2)/size;
  const room=@ROOM@;
  let yaw,pitch,zoom,dots=false,drag,inside=room;
+ if(useRgb){
+  const button=byId('rgb'),legend=byId('legend');
+  button.hidden=false;
+  const update=()=>{
+   button.setAttribute('aria-pressed',String(useRgb));
+   legend.textContent=useRgb?'Recorded camera color':'Color indicates height';
+  };
+  update();
+  button.onclick=()=>{useRgb=!useRgb;update();draw()};
+ }
  // The inside faces point into the room. Hide the backs of walls and ceiling
  // so we can see the furniture from outside without cutting the saved mesh.
  if(room){
@@ -70,9 +83,11 @@ function start(){
  shader(gl.VERTEX_SHADER,`#version 300 es
  layout(location=0) in vec3 p;
  layout(location=1) in vec3 normal;
+ layout(location=2) in vec3 rgb;
  uniform vec2 angles,scale;
  uniform float diameter;
  out vec3 n;
+ out vec3 captured;
  out float height;
  void main(){
   vec2 c=cos(angles),s=sin(angles);
@@ -81,14 +96,18 @@ function start(){
   gl_Position=vec4(v.xy*scale,-v.z,1.0);
   gl_PointSize=diameter;
   n=rot*normal;
+  captured=rgb;
   height=p.y+.5;
  }`);
  shader(gl.FRAGMENT_SHADER,`#version 300 es
  precision highp float;
  in vec3 n;
+ in vec3 captured;
+ uniform bool useRgb;
  in float height;
  out vec4 color;
  void main(){
+  if(useRgb){color=vec4(captured,1.);return;}
   vec3 N=normalize(n);
   if(N.z<0.) N=-N;
   vec3 base=mix(vec3(.23,.56,.93),vec3(.22,.9,.81),smoothstep(.04,.62,height));
@@ -103,6 +122,10 @@ function start(){
   gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,arr,gl.STATIC_DRAW);
   gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,3,gl.FLOAT,false,0,0);
  }
+ if(rgb.length){
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,rgb,gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,3,gl.UNSIGNED_BYTE,true,0,0);
+ }
  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,idx,gl.STATIC_DRAW);
  gl.enable(gl.DEPTH_TEST);gl.clearColor(0,0,0,0);
  const uni=name=>gl.getUniformLocation(program,name);
@@ -111,6 +134,7 @@ function start(){
   gl.viewport(0,0,w,h);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   gl.uniform2f(uni('angles'),yaw,pitch); gl.uniform2f(uni('scale'),d/w,d/h);
   gl.uniform1f(uni('diameter'),Math.max(2,d/480));
+  gl.uniform1i(uni('useRgb'),useRgb?1:0);
   if(inside)gl.enable(gl.CULL_FACE);else gl.disable(gl.CULL_FACE);
   if(dots)gl.drawArrays(gl.POINTS,0,pos.length/3);
   else gl.drawElements(gl.TRIANGLES,idx.length,gl.UNSIGNED_INT,0);
@@ -129,11 +153,16 @@ function start(){
     const dot=-.45*(a*nx+b*nz)+.64*(c*ny-s*nu)+.72*(s*ny+c*nu);
     light[i/3]=.41+.54*Math.max(0,(s*ny+c*nu)<0?-dot:dot);
    }
-   function paint(x,y,z,value,t){
+   function paint(x,y,z,value,t,A,B,C,u,v,r){
     const slot=y*w+x;
     if(z<=zbuf[slot])return;
     zbuf[slot]=z;
     const offset=slot*4;
+    if(useRgb){
+     for(let j=0;j<3;j++)pixels[offset+j]=u*rgb[A+j]+v*rgb[B+j]+r*rgb[C+j];
+     pixels[offset+3]=255;
+     return;
+    }
     pixels[offset]=value*(56+165*Math.max(0,(t-.54)*2.2));
     pixels[offset+1]=value*(145+112*t);pixels[offset+2]=value*221;pixels[offset+3]=255;
    }
@@ -142,7 +171,7 @@ function start(){
      const x=Math.round(xyz[i]),y=Math.round(xyz[i+1]);
      if(x>=0&&x<w-1&&y>=0&&y<h-1){
       for(let dy=0;dy<=1;dy++)for(let dx=0;dx<=1;dx++)
-       paint(x+dx,y+dy,xyz[i+2],light[i/3],.5+pos[i+1]);
+       paint(x+dx,y+dy,xyz[i+2],light[i/3],.5+pos[i+1],i,i,i,1,0,0);
      }
     }
    } else for(let i=0;i<idx.length;i+=3){
@@ -157,7 +186,7 @@ function start(){
      const v=((y2-y0)*(x-x2)+(x0-x2)*(y-y2))/det,r=1-u-v;
      if(u<0||v<0||r<0)continue;
      paint(x,y,u*xyz[A+2]+v*xyz[B+2]+r*xyz[C+2],u*light[A/3]+v*light[B/3]+r*light[C/3],
-           .5+u*pos[A+1]+v*pos[B+1]+r*pos[C+1]);
+           .5+u*pos[A+1]+v*pos[B+1]+r*pos[C+1],A,B,C,u,v,r);
     }
    }
    ctx.putImageData(image,0,0);
