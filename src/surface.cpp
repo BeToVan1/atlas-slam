@@ -47,13 +47,26 @@ void alignFrames(std::vector<DepthFrame>& frames) {
     frames = std::move(aligned);
 }
 
+struct AdaptiveLimits {
+    bool consensus = false;
+    bool neighbors = false;
+    bool edges = false;
+};
+
+// A fixed disparity error gives roughly quadratic depth error. Each check
+// keeps its original minimum. The coefficient and 8 cm cap are experimental.
+double depthLimit(double meters, double minimum, bool adaptive) {
+    if (!adaptive) return minimum;
+    return std::clamp(.01 * meters * meters, minimum, .08);
+}
+
 // Fixed or reprojected views. A pixel must repeatedly measure the same surface.
 // Reject unstable rays before applying the depth crop so rare outliers
 // cannot become the foreground just because the background is far away.
-std::vector<float> consensus(const std::vector<DepthFrame>& frames, Crop crop) {
+std::vector<float> consensus(const std::vector<DepthFrame>& frames, Crop crop, bool adaptive) {
     const auto& first = frames.front();
     // Require valid depth in at least 1/3 of the frames, with at least
-    // 1/5 of all frames within 3 cm of the median. These are heuristics.
+    // 1/5 of all frames near the median. These are heuristics.
     std::vector<float> result(first.meters.size(), 0);
     std::vector<double> samples;
     for (int y = crop.top; y < crop.bottom; ++y) {
@@ -67,10 +80,11 @@ std::vector<float> consensus(const std::vector<DepthFrame>& frames, Crop crop) {
             std::nth_element(samples.begin(), middle, samples.end());
             const double z = *middle;
             if (z < crop.nearM || z > crop.farM) continue;
+            const double tolerance = depthLimit(z, .03, adaptive);
             double sum = 0;
             size_t count = 0;
             for (double value : samples) {
-                if (std::abs(value - z) <= .03) {
+                if (std::abs(value - z) <= tolerance) {
                     sum += value;
                     ++count;
                 }
@@ -81,19 +95,11 @@ std::vector<float> consensus(const std::vector<DepthFrame>& frames, Crop crop) {
     return result;
 }
 
-// A fixed disparity error gives roughly quadratic depth error. The coefficient
-// and 8 cm ceiling are experimental. Use the closest vertex so a distant
-// background can't raise the tolerance for a foreground object.
-double triangleLimit(double nearestMeters, bool adaptive) {
-    if (!adaptive) return .03;
-    return std::clamp(.01 * nearestMeters * nearestMeters, .03, .08);
-}
-
 std::shared_ptr<o3::geometry::TriangleMesh> reconstruct(const std::vector<DepthFrame>& frames,
-                                                       Crop crop, bool adaptive) {
+                                                       Crop crop, AdaptiveLimits limits) {
     const auto& f = frames.front();
     const auto& k = f.intrinsics;
-    const auto stable = consensus(frames, crop);
+    const auto stable = consensus(frames, crop, limits.consensus);
     std::vector<float> depth(stable.size());
     // Average nearby depths on the same side of an edge. Never fill holes.
     for (int y = 0; y < f.height; ++y) {
@@ -105,7 +111,9 @@ std::shared_ptr<o3::geometry::TriangleMesh> reconstruct(const std::vector<DepthF
             for (int v = std::max(0, y-3); v <= std::min(f.height-1, y+3); ++v)
                 for (int u = std::max(0, x-3); u <= std::min(f.width-1, x+3); ++u) {
                     const float z = stable[v*f.width+u];
-                    if (z > 0 && std::abs(z - stable[i]) < .025) {
+                    // Use the nearer surface so a distant background cannot loosen the check.
+                    const double tolerance = depthLimit(std::min(z, stable[i]), .025, limits.neighbors);
+                    if (z > 0 && std::abs(z - stable[i]) < tolerance) {
                         sum += z;
                         ++count;
                     }
@@ -136,7 +144,7 @@ std::shared_ptr<o3::geometry::TriangleMesh> reconstruct(const std::vector<DepthF
         if (ids[a] < 0 || ids[b] < 0 || ids[c] < 0) return;
         const auto nearest = std::min({depth[a], depth[b], depth[c]});
         const auto farthest = std::max({depth[a], depth[b], depth[c]});
-        if (farthest - nearest <= triangleLimit(nearest, adaptive))
+        if (farthest - nearest <= depthLimit(nearest, .03, limits.edges))
             mesh->triangles_.emplace_back(ids[a],ids[b],ids[c]);
     };
     for (int y = 1; y < f.height; ++y) {
@@ -165,13 +173,17 @@ std::shared_ptr<o3::geometry::TriangleMesh> reconstruct(const std::vector<DepthF
 }
 
 int main(int argc, char** argv) try {
-    constexpr auto usage = "Usage: atlas_surface clip.atlas output.obj left top right bottom near_m far_m [--align] [--adaptive-edges]";
+    constexpr auto usage = "Usage: atlas_surface clip.atlas output.obj left top right bottom near_m far_m "
+                           "[--align] [--adaptive-consensus] [--adaptive-neighbors] [--adaptive-edges]";
     if (argc < 9) throw std::invalid_argument(usage);
-    bool align = false, adaptive = false;
+    bool align = false;
+    AdaptiveLimits limits;
     for (int i = 9; i < argc; ++i) {
         const std::string option(argv[i]);
         if (option == "--align" && !align) align = true;
-        else if (option == "--adaptive-edges" && !adaptive) adaptive = true;
+        else if (option == "--adaptive-consensus" && !limits.consensus) limits.consensus = true;
+        else if (option == "--adaptive-neighbors" && !limits.neighbors) limits.neighbors = true;
+        else if (option == "--adaptive-edges" && !limits.edges) limits.edges = true;
         else throw std::invalid_argument(usage);
     }
     const std::filesystem::path out(argv[2]);
@@ -201,7 +213,7 @@ int main(int argc, char** argv) try {
         crop.left >= crop.right || crop.top >= crop.bottom || !(crop.nearM >= .1 && crop.nearM < crop.farM && crop.farM <= 5))
         throw std::invalid_argument("Invalid pixel crop or depth range (0.1 to 5 m).");
     if (align) alignFrames(frames);
-    auto mesh = reconstruct(frames, crop, adaptive);
+    auto mesh = reconstruct(frames, crop, limits);
     if (!o3::io::WriteTriangleMesh(out.string(), *mesh, false, false, true, false, false))
         throw std::runtime_error("Mesh export failed.");
     std::cout << frames.size() << " frames, " << mesh->vertices_.size() << " vertices, "

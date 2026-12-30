@@ -14,9 +14,15 @@ ROOT = Path(__file__).resolve().parent
 BIN = ROOT / "build/live/Release"
 
 
-def render(folder, *, adaptive_edges=False):
+def render(folder, *, adaptive_edges=False, adaptive_consensus=False, adaptive_neighbors=False):
     depth, color = folder / "depth.atlas", folder / "color.png"
-    output = folder / ("preview_adaptive.html" if adaptive_edges else "preview.html")
+    # Keep the original filenames and give each additional experiment its own output.
+    suffix = "_adaptive" if adaptive_edges else ""
+    if adaptive_consensus:
+        suffix += "_consensus"
+    if adaptive_neighbors:
+        suffix += "_neighbors"
+    output = folder / f"preview{suffix}.html"
     if output.exists():
         raise FileExistsError(f"Preview already exists at {output}")
     with Image.open(color) as image:
@@ -28,6 +34,10 @@ def render(folder, *, adaptive_edges=False):
                    str(width), str(height), "0.45", "3.5"]
         if adaptive_edges:
             command.append("--adaptive-edges")
+        if adaptive_consensus:
+            command.append("--adaptive-consensus")
+        if adaptive_neighbors:
+            command.append("--adaptive-neighbors")
         subprocess.run(command, check=True)
         export(mesh, output, rgb=color, reference=depth)
     return output
@@ -36,7 +46,11 @@ def render(folder, *, adaptive_edges=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adaptive-edges", action="store_true",
-                        help="Test a distance-dependent triangle limit in preview_adaptive.html")
+                        help="Scale the triangle depth limit with distance")
+    parser.add_argument("--adaptive-consensus", action="store_true",
+                        help="Scale the tolerance for repeated measurements of one pixel")
+    parser.add_argument("--adaptive-neighbors", action="store_true",
+                        help="Scale the tolerance for neighboring pixels")
     parser.add_argument("folder", nargs="?", type=Path,
                         help="Existing color capture folder. Omit to use the camera.")
     args = parser.parse_args()
@@ -45,6 +59,9 @@ if __name__ == "__main__":
         if folder is None:
             folder = ROOT / "recordings" / datetime.now().strftime("color_%Y%m%d_%H%M%S_%f")
             subprocess.run([BIN / "atlas_color.exe", folder], check=True)
-        print("Open", render(folder, adaptive_edges=args.adaptive_edges).resolve())
+        output = render(folder, adaptive_edges=args.adaptive_edges,
+                        adaptive_consensus=args.adaptive_consensus,
+                        adaptive_neighbors=args.adaptive_neighbors)
+        print("Open", output.resolve())
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Could not create preview in {folder}\n{error}\n")

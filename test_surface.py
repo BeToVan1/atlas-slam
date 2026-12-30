@@ -66,13 +66,62 @@ class SurfaceTests(unittest.TestCase):
                 f.write(z.astype("<f8").tobytes())
             f.write(b"E")
 
-    def reconstruct(self, crop=(0, 0, 64, 48), near=.5, far=2, align=False, adaptive=False):
+    def reconstruct(self, crop=(0, 0, 64, 48), near=.5, far=2, align=False, adaptive=False,
+                    consensus=False, neighbors=False):
         args = [EXE, self.clip, self.mesh, *map(str, crop), str(near), str(far)]
         if align:
             args.append("--align")
         if adaptive:
             args.append("--adaptive-edges")
+        if consensus:
+            args.append("--adaptive-consensus")
+        if neighbors:
+            args.append("--adaptive-neighbors")
         return subprocess.run(args, capture_output=True, text=True, timeout=20)
+
+    def test_adaptive_consensus_requires_repeated_depth(self):
+        # Nine frames require at least three readings and two close to the median.
+        for z, delta, enabled, expected in [
+            (3., .05, False, False), (3., .05, True, True),
+            (1., .05, True, False), (4., .09, True, False),
+        ]:
+            with self.subTest(z=z, delta=delta, enabled=enabled):
+                frames = np.zeros((9, 48, 64))
+                frames[:3] = np.array([z-delta, z, z+delta])[:, None, None]
+                self.record(frames)
+                result = self.reconstruct(far=5, consensus=enabled)
+                if expected:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    points, _, _ = read_obj(self.mesh)
+                    np.testing.assert_allclose(points[:, 2], -z, atol=1e-5)
+                    self.mesh.unlink()
+                else:
+                    self.assertIn("No surface", result.stderr)
+
+    def test_adaptive_neighbors_can_blur_a_small_step(self):
+        # Keep triangle acceptance fixed. Only averaging across the seam can join it.
+        for z, gap, enabled, joined in [
+            (3., .05, False, False), (3., .05, True, True),
+            (1., .05, True, False), (2., .041, True, False), (4., .09, True, False),
+        ]:
+            with self.subTest(z=z, gap=gap, enabled=enabled):
+                frames = np.full((3, 48, 64), z)
+                frames[:, :, 32:] += gap
+                self.record(frames)
+                result = self.reconstruct(far=5, neighbors=enabled)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                _, _, triangles = read_obj(self.mesh)
+                self.assertEqual(len(triangles), 2 * 47 * (63 if joined else 62))
+                self.mesh.unlink()
+
+    def test_adaptive_filters_do_not_fill_under_observed_pixels(self):
+        frames = np.full((9, 48, 64), 3.)
+        frames[2:, :, 32] = 0
+        self.record(frames)
+        result = self.reconstruct(far=5, adaptive=True, consensus=True, neighbors=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _, _, triangles = read_obj(self.mesh)
+        self.assertEqual(len(triangles), 2 * 47 * 61)
 
     def test_adaptive_edges_use_nearest_depth_and_cap(self):
         # Two flat halves. Joining the seam adds two triangles for each row of quads.
