@@ -9,12 +9,13 @@ def main():
     parser.add_argument("release", type=Path, help="ATLAS Release directory with Open3D and DepthAI")
     parser.add_argument("runtime", type=Path, help="Folder containing the x64 VC++ and OpenMP runtime DLLs")
     parser.add_argument("output", type=Path, help="New ZIP file")
+    parser.add_argument("--color-only", action="store_true", help="Bundle just the stationary color recorder")
     args = parser.parse_args()
 
     # Select only the recorder and known dependencies. Never package user scans.
+    binaries = ("atlas_color.exe",) if args.color_only else ("atlas_track.exe", "Open3D.dll", "tbb12.dll")
     files = [args.release / name for name in (
-        "atlas_track.exe", "depthai-core.dll", "dynamic_calibration.dll", "libusb-1.0.dll",
-        "Open3D.dll", "tbb12.dll",
+        *binaries, "depthai-core.dll", "dynamic_calibration.dll", "libusb-1.0.dll",
     )]
     opencv = list(args.release.glob("opencv_world*[0-9].dll"))
     if len(opencv) != 1:
@@ -29,7 +30,8 @@ def main():
         if not path.is_file():
             parser.error(f"Missing dependency {path}")
     with ZipFile(args.output, "x", ZIP_DEFLATED, compresslevel=3) as bundle:
-        for name in ("Record.cmd", "Pivot.cmd"):
+        launchers = ("Color.cmd",) if args.color_only else ("Record.cmd", "Pivot.cmd")
+        for name in launchers:
             launcher = Path(__file__).with_name(name).read_text(encoding="ascii")
             bundle.writestr("ATLAS/" + name, launcher.replace("\n", "\r\n"))
         for path in files:

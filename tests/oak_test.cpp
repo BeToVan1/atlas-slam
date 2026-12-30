@@ -116,6 +116,31 @@ int main() try {
     } catch (const std::runtime_error&) {}
 
     image.setTransformation(dai::ImgTransformation(3, 2, {{{400,0,1}, {0,410,0.5f}, {0,0,1}}}));
+    // Aligned depth is expressed in the color camera's coordinates.
+    dai::ImgFrame color;
+    color.setWidth(3);
+    color.setHeight(2);
+    color.setTransformation(dai::ImgTransformation(3, 2, {{{300,0,1.25f}, {0,310,1}, {0,0,1}}}));
+    const auto now = std::chrono::steady_clock::now();
+    image.setTimestampDevice(now);
+    color.setTimestampDevice(now + colorSyncLimit);
+    auto aligned = convertAlignedOakFrame(image, color);
+    if (aligned.intrinsics.fx != 300 || aligned.intrinsics.fy != 310 ||
+        aligned.intrinsics.cx != 1.25 || aligned.intrinsics.cy != 1 || aligned.meters[1] != .5)
+        throw std::runtime_error("Incorrect aligned depth calibration or units.");
+    auto rejected = [&]() {
+        try { convertAlignedOakFrame(image, color); }
+        catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    for (int sign : {-1, 1}) {
+        color.setTimestampDevice(now + sign * (colorSyncLimit + std::chrono::milliseconds(1)));
+        if (!rejected()) throw std::runtime_error("Accepted unsynchronized color.");
+    }
+    color.setTimestampDevice(now);
+    color.setHeight(3);
+    if (!rejected()) throw std::runtime_error("Accepted unequal image sizes.");
+
     auto frame = convertOakFrame(image);
     image.setData(std::vector<std::uint8_t>(12, 0));
     if (frame.sequence != 17 || frame.width != 3 || frame.height != 2 ||

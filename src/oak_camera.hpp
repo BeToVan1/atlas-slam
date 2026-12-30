@@ -1,10 +1,13 @@
 #pragma once
 #include "camera.hpp"
+#include <chrono>
 #include <memory>
 
 namespace dai { class ImgFrame; class StereoDepthConfig; }
 
 DepthFrame convertOakFrame(dai::ImgFrame& image);
+inline constexpr auto colorSyncLimit = std::chrono::milliseconds(15);
+DepthFrame convertAlignedOakFrame(dai::ImgFrame& depth, dai::ImgFrame& color);
 enum class SubpixelMode { Preset, Off, ThreeBits };
 inline constexpr auto defaultOakSubpixel = SubpixelMode::Off;
 void configureSubpixel(dai::StereoDepthConfig& config, SubpixelMode mode);

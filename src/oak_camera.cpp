@@ -7,11 +7,11 @@
 #include <cmath>
 #include <stdexcept>
 
-DepthFrame convertOakFrame(dai::ImgFrame& image) {
+static DepthFrame convertDepth(dai::ImgFrame& image, dai::ImgFrame& reference) {
     if (image.getType() != dai::ImgFrame::Type::RAW16)
         throw std::runtime_error("Expected 16-bit OAK depth.");
 
-    const auto k = image.getTransformation().getIntrinsicMatrix();
+    const auto k = reference.getTransformation().getIntrinsicMatrix();
     Intrinsics lens{k[0][0], k[1][1], k[0][2], k[1][2]};
     // An uncalibrated SDK frame can carry the identity matrix.
     if (!(lens.fx > 1 && lens.fy > 1) || !std::isfinite(lens.fx) ||
@@ -32,6 +32,19 @@ DepthFrame convertOakFrame(dai::ImgFrame& image) {
             *dest++ = row[x] / 1000.0;
     }
     return frame;
+}
+
+DepthFrame convertOakFrame(dai::ImgFrame& image) {
+    return convertDepth(image, image);
+}
+
+DepthFrame convertAlignedOakFrame(dai::ImgFrame& depth, dai::ImgFrame& color) {
+    if (depth.getWidth() != color.getWidth() || depth.getHeight() != color.getHeight())
+        throw std::runtime_error("Color and aligned depth have different image sizes.");
+    if (std::chrono::abs(color.getTimestampDevice() - depth.getTimestampDevice()) > colorSyncLimit)
+        throw std::runtime_error("Color and depth are too far apart in time.");
+    // StereoDepth has reprojected the samples onto the undistorted color pixel grid.
+    return convertDepth(depth, color);
 }
 
 void configureSubpixel(dai::StereoDepthConfig& config, SubpixelMode mode) {
