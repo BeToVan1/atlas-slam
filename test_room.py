@@ -321,7 +321,28 @@ class RoomTests(unittest.TestCase):
         np.testing.assert_allclose(path["poses"][3], (transform[:3] @ np.vstack([pose, [0,0,0,1]])).ravel())
         self.assertEqual(originals, [p.read_bytes() for p in (self.scan, moving)])
 
+        # C looks left in A. Chaining it through B would put this wall in front.
+        third = self.scan.with_name("third.room")
+        third.write_bytes(originals[1])
+        left = third.with_suffix(".txt")
+        turn = transform.copy()
+        turn[:3, :3] = transform[:3, :3].T
+        turn[0, 3] = -.1
+        np.savetxt(left, turn)
         self.obj.unlink()
+        result = self.run_tool(*args, "--add-scan", third, left)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"9 views,", result.stdout)
+        xyz, _, _ = read_obj(self.obj)
+        self.assertGreater((xyz[:, 0] < -1).sum(), 100)
+        np.testing.assert_allclose(xyz[xyz[:, 0] < -1, 0], -1.5, atol=.01)
+        path = camera_path(self.scan, additional=[(moving, matrix), (third, left)])
+        self.assertEqual(path["starts"], [0, 3, 6])
+        self.assertEqual(len(path["poses"]), 9)
+        np.testing.assert_allclose(path["poses"][6], (turn[:3] @ np.vstack([pose, [0,0,0,1]])).ravel())
+        self.obj.unlink()
+        self.assertIn(b"different room", self.run_tool(*args, "--add-scan", moving, left).stderr)
+        self.assertFalse(self.obj.exists())
         result = self.run_tool(*args, "--min-depth-cm", "50", "--moving-min-depth-cm", "130")
         self.assertIn(b"no usable depth", result.stderr)
         self.assertFalse(self.obj.exists())

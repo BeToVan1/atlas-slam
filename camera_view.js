@@ -16,7 +16,12 @@ function setupCamera(path, world, normals, faces, orbitMode) {
 
   function renderPose() {
     const m = path.poses[Number(slider.value)-1];
-    const scan = path.split ? (Number(slider.value) <= path.split ? 'A  ' : 'B  ') : '';
+    let scan = '';
+    if (path.starts) {
+      // The slider starts at 1, but the array of camera poses starts at 0.
+      const index = path.starts.findLastIndex(start => start <= Number(slider.value) - 1);
+      scan = (index < 26 ? String.fromCharCode(65 + index) : 'Scan ' + (index + 1)) + '  ';
+    }
     byId('frame').textContent = scan+slider.value+' / '+path.poses.length;
     depth.fill(0);
     image.data.fill(0);

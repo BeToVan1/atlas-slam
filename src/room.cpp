@@ -20,6 +20,7 @@
 #include <optional>
 #include <string>
 #include <unordered_set>
+#include <vector>
 
 namespace {
 namespace o3 = open3d;
@@ -243,7 +244,6 @@ struct CheckOptions {
 struct AdditionalScan {
     std::string path;
     Pose3D toReference = Pose3D::Identity();
-    int minDepthCm = 0;  // Zero inherits the reference cutoff.
 };
 
 Pose3D readAlignment(const std::string& path) {
@@ -264,7 +264,7 @@ Pose3D readAlignment(const std::string& path) {
 
 void reconstruct(const std::string& path, const std::string& output, FusionMode mode,
                  bool pivot, bool fine, CheckOptions check = {}, int minDepthCm = 0,
-                 const std::optional<AdditionalScan>& additional = std::nullopt) {
+                 const std::vector<AdditionalScan>& additional = {}, int movingMinDepthCm = 0) {
     const bool sparse = mode == FusionMode::Sparse;
     const bool consensus = mode == FusionMode::Consensus || mode == FusionMode::PreserveNear || sparse;
     std::ifstream in(path, std::ios::binary);
@@ -281,17 +281,20 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     if (w < 3 || w > 4096 || h < 3 || h > 4096 || !(fx > 0 && fy > 0) ||
         !std::isfinite(fx+fy+cx+cy)) throw std::runtime_error("Invalid room calibration");
     // The shared image buffer, projection and viewer use the reference lens.
-    std::ifstream second;
-    if (additional) {
-        second.open(additional->path, std::ios::binary);
-        if (!second) throw std::runtime_error("Cannot open additional room capture");
-        if (std::filesystem::equivalent(path, additional->path))
-            throw std::invalid_argument("Choose two different room recordings");
-        second.exceptions(std::ios::badbit | std::ios::failbit);
-        second.read(magic, 4);
-        if (std::string(magic,4) != format || read<std::int32_t>(second) != w ||
-            read<std::int32_t>(second) != h || read<double>(second) != fx ||
-            read<double>(second) != fy || read<double>(second) != cx || read<double>(second) != cy)
+    std::vector<std::ifstream> streams;
+    std::vector<std::string> paths{path};
+    for (const auto& scan : additional) {
+        auto& stream = streams.emplace_back(scan.path, std::ios::binary);
+        if (!stream) throw std::runtime_error("Cannot open additional room capture");
+        for (const auto& previous : paths)
+            if (std::filesystem::equivalent(previous, scan.path))
+                throw std::invalid_argument("Choose different room recordings for each scan");
+        paths.push_back(scan.path);
+        stream.exceptions(std::ios::badbit | std::ios::failbit);
+        stream.read(magic, 4);
+        if (std::string(magic,4) != format || read<std::int32_t>(stream) != w ||
+            read<std::int32_t>(stream) != h || read<double>(stream) != fx ||
+            read<double>(stream) != fy || read<double>(stream) != cx || read<double>(stream) != cy)
             throw std::invalid_argument("Room captures must use the same format and calibration");
     }
     const int width = consensus ? w/4 : w, height = consensus ? h/4 : h;
@@ -417,14 +420,15 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
         }
         while (next < int(views.size())) integrateNext();
         if (count - start < 3) throw std::runtime_error("Need at least three accepted views per scan");
-        if (additional && fused == previousFused)
+        if (!additional.empty() && fused == previousFused)
             throw std::runtime_error("A room capture has no usable depth after filtering");
     };
     fuseScan(in, Pose3D::Identity(), minDepthCm);
-    if (additional) {
-        const int cutoff = additional->minDepthCm ? additional->minDepthCm : minDepthCm;
+    // Every alignment maps directly into the first scan's coordinate system.
+    for (std::size_t i = 0; i < additional.size(); ++i) {
+        const int cutoff = movingMinDepthCm ? movingMinDepthCm : minDepthCm;
         std::cout << "Additional scan minimum depth: " << cutoff << " cm\n";
-        fuseScan(second, additional->toReference, cutoff);
+        fuseScan(streams[i], additional[i].toReference, cutoff);
     }
     std::cout << "In-range pixels: " << 100.*raw/count/w/h << "%, fusion grid: "
               << width << "x" << height << ", valid cells: " << 100.*fused/count/width/height << "%\n";
@@ -452,7 +456,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
 
 int main(int argc, char** argv) try {
     FusionMode mode = FusionMode::Standard;
-    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--sparse|--panorama] [--pivot] [--fine] [--min-depth-cm N] [--add-scan moving.room alignment.txt [--moving-min-depth-cm N]] | --demo scan.room | --stationary-check clip.atlas new_folder [--compare-cleanup|--compare-truncation]";
+    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--sparse|--panorama] [--pivot] [--fine] [--min-depth-cm N] [--add-scan moving.room alignment.txt]... [--moving-min-depth-cm N] | --demo scan.room | --stationary-check clip.atlas new_folder [--compare-cleanup|--compare-truncation]";
     if (argc >= 2 && std::string(argv[1]) == "--stationary-check") {
         const bool compareCleanup = argc == 5 && std::string(argv[4]) == "--compare-cleanup";
         const bool compareTruncation = argc == 5 && std::string(argv[4]) == "--compare-truncation";
@@ -479,14 +483,14 @@ int main(int argc, char** argv) try {
         throw std::invalid_argument(usage);
     bool pivot = false;
     bool fine = false;
-    std::optional<AdditionalScan> additional;
+    std::vector<AdditionalScan> additional;
     int minDepthCm = 0, movingMinDepthCm = 0;
     for (int i = 3; i < argc; ++i) {
         const std::string flag(argv[i]);
         if (flag == "--pivot" && !pivot) pivot = true;
         else if (flag == "--fine" && !fine) fine = true;
-        else if (flag == "--add-scan" && !additional && i + 2 < argc) {
-            additional = AdditionalScan{argv[i+1], readAlignment(argv[i+2])};
+        else if (flag == "--add-scan" && i + 2 < argc) {
+            additional.push_back({argv[i+1], readAlignment(argv[i+2])});
             i += 2;
         }
         else if ((flag == "--min-depth-cm" || flag == "--moving-min-depth-cm") && i+1 < argc) {
@@ -504,10 +508,9 @@ int main(int argc, char** argv) try {
         else if (flag == "--preserve-near" && mode == FusionMode::Standard) mode = FusionMode::PreserveNear;
         else throw std::invalid_argument(usage);
     }
-    if (movingMinDepthCm && !additional)
+    if (movingMinDepthCm && additional.empty())
         throw std::invalid_argument("--moving-min-depth-cm requires --add-scan");
-    if (additional) additional->minDepthCm = movingMinDepthCm;
-    if (mode == FusionMode::Panorama && additional)
+    if (mode == FusionMode::Panorama && !additional.empty())
         throw std::invalid_argument("--add-scan requires TSDF fusion");
     if (mode == FusionMode::Panorama && (!pivot || fine))
         throw std::invalid_argument("Use --panorama with --pivot and without --fine");
@@ -516,7 +519,7 @@ int main(int argc, char** argv) try {
         const std::filesystem::path out(argv[2]);
         if (out.extension() != ".obj" || std::filesystem::exists(out))
             throw std::invalid_argument("Choose a new .obj path");
-        reconstruct(argv[1],argv[2],mode,pivot,fine,{},minDepthCm,additional);
+        reconstruct(argv[1],argv[2],mode,pivot,fine,{},minDepthCm,additional,movingMinDepthCm);
     }
 } catch (const std::ios_base::failure&) {
     std::cerr << "Incomplete room capture or I/O error\n";

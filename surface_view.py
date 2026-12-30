@@ -54,13 +54,18 @@ def camera_path(scan, pivot=False, additional=None):
             stream.seek(2*width*height, 1)
     path = dict(width=width, height=height, lens=lens, poses=poses, pivot=pivot)
     if additional:
-        moving, matrix_file = additional
+        # Accept the original single pair as well as repeated --add-scan pairs.
+        if isinstance(additional[0], Path):
+            additional = [additional]
+        path["split"] = len(poses)
+        path["starts"] = [0]
+    for moving, matrix_file in additional or []:
         other = camera_path(moving, pivot)
         if any(path[key] != other[key] for key in ("width", "height", "lens")):
             raise ValueError("Camera paths must have the same calibration")
         # Use the same moving-to-reference transform as TSDF fusion.
         transform = np.loadtxt(matrix_file).reshape(4, 4)
-        path["split"] = len(poses)
+        path["starts"].append(len(poses))
         for values in other["poses"]:
             local = np.eye(4)
             local[:3] = np.asarray(values).reshape(3, 4)
