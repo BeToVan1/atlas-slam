@@ -1,3 +1,31 @@
+// Sample a spiral around each pixel to bring out changes in depth.
+// The buffer holds 1/Z, so a larger value means a closer surface.
+function reliefSamples(width) {
+  const samples = [];
+  for (let i=0; i<36; ++i) {
+    const angle = i*2.4; // Approximately the golden angle in radians.
+    const radius = Math.max(1, width/640 * 2 * Math.pow(17, i/35));
+    samples.push({dx: Math.round(radius*Math.cos(angle)),
+                  dy: Math.round(radius*Math.sin(angle)), scale: width*.35/radius});
+  }
+  return samples;
+}
+
+function reliefLight(depth, w, h, x, y, samples) {
+  const center = depth[y*w+x];
+  let shadow = 0;
+  for (const sample of samples) {
+    const u = x+sample.dx, v = y+sample.dy;
+    if (u<0 || u>=w || v<0 || v>=h) continue;
+    const neighbor = depth[v*w+u];
+    if (neighbor <= center) continue; // Includes holes (zero).
+    const change = (neighbor/center - 1) * sample.scale;
+    // Ignore small variations and cap each contribution at one.
+    shadow += Math.min(1, Math.max(0, change-.18));
+  }
+  return Math.exp(-2.2*shadow/samples.length);
+}
+
 // Project the saved triangles from a recorded pose. The viewer contains no
 // depth frames, so any holes in the mesh remain visible along the path.
 function setupCamera(path, world, normals, faces, orbitMode) {
@@ -8,6 +36,9 @@ function setupCamera(path, world, normals, faces, orbitMode) {
   const screen = new Float32Array(world.length);
   const light = new Float32Array(world.length/3);
   const depth = new Float32Array(w*h);
+  const brightness = new Float32Array(w*h);
+  const relief = byId('relief'), samples = reliefSamples(w);
+  let useRelief = false;
   const image = ctx.createImageData(w,h);
   const button = byId('camera'), hint = byId('hint'), legend = byId('legend');
   const orbitHint = hint.textContent, orbitLegend = legend.textContent;
@@ -24,7 +55,6 @@ function setupCamera(path, world, normals, faces, orbitMode) {
     }
     byId('frame').textContent = scan+slider.value+' / '+path.poses.length;
     depth.fill(0);
-    image.data.fill(0);
     for (let i=0; i<world.length; i+=3) {
       // OBJ forward is -Z. Convert to ATLAS and apply R transpose * (point - t).
       const x=world[i]-m[3], y=world[i+1]-m[7], z=-world[i+2]-m[11];
@@ -56,15 +86,33 @@ function setupCamera(path, world, normals, faces, orbitMode) {
         const inv=A+B+C, slot=y*w+x;
         if (inv<=depth[slot]) continue;
         depth[slot]=inv;
-        const value=(A*light[a/3]+B*light[b/3]+C*light[c/3])/inv;
+        brightness[slot]=(A*light[a/3]+B*light[b/3]+C*light[c/3])/inv;
+      }
+    }
+    paintCamera();
+  }
+
+  // A style change reuses the visible surfaces at the current pose.
+  function paintCamera() {
+    image.data.fill(0);
+    for (let y=0; y<h; ++y) for (let x=0; x<w; ++x) {
+      const slot=y*w+x, inv=depth[slot];
+      if (!inv) continue;
+      const value=brightness[slot], k=slot*4;
+      if (useRelief) {
+        const tone=(64+186*value)*reliefLight(depth,w,h,x,y,samples);
+        image.data[k]=tone;
+        image.data[k+1]=tone*.99;
+        image.data[k+2]=tone*.96;
+      } else {
         const far=Math.min(1, Math.max(0,(1/inv-.6)/2.4));
-        const k=slot*4;
         image.data[k]=value*(122-58*far);
         image.data[k+1]=value*(250-120*far);
         image.data[k+2]=value*(217+25*far);
-        image.data[k+3]=255;
       }
+      image.data[k+3]=255;
     }
+    legend.textContent=useRelief ? 'Relief shading · Dark gaps indicate missing surfaces' : 'Near · mint     /     Far · blue';
     ctx.putImageData(image,0,0);
   }
 
@@ -75,7 +123,7 @@ function setupCamera(path, world, normals, faces, orbitMode) {
     byId('inside').hidden=byId('reset').hidden=camera;
     button.setAttribute('aria-pressed',String(camera));
     hint.textContent=camera ? 'Move the slider to follow the scan' : orbitHint;
-    legend.textContent=camera ? 'Near · mint     /     Far · blue' : orbitLegend;
+    legend.textContent=orbitLegend;
     if (camera) {
       for (const id of ['solid','points']) byId(id).setAttribute('aria-pressed','false');
       renderPose();
@@ -83,6 +131,11 @@ function setupCamera(path, world, normals, faces, orbitMode) {
   }
 
   button.hidden=false;
+  relief.onclick=()=>{
+    useRelief=!useRelief;
+    relief.setAttribute('aria-pressed',String(useRelief));
+    paintCamera();
+  };
   button.onclick=()=>select(true);
   byId('solid').onclick=()=>select(false);
   byId('points').onclick=()=>select(false,true);

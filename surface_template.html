@@ -29,7 +29,8 @@ footer{border-top:1px solid #213748;font-size:13px;justify-content:space-between
 <canvas hidden id="perspective" aria-label="Mesh projected from the selected camera pose"></canvas>
 <aside><small>FIXED VIEWPOINT</small><div id="info"></div></aside><div id="err"></div></main>
 <div id="scrub" hidden><label for="position">Scan position</label>
-<input id="position" type="range" min="1" step="1"><output id="frame" for="position"></output></div>
+<input id="position" type="range" min="1" step="1"><output id="frame" for="position"></output>
+<button id="relief" aria-pressed="false">Relief shading</button></div>
 <footer><span id="hint">Drag to orbit &nbsp; / &nbsp; Scroll to zoom &nbsp; / &nbsp; Arrow keys to rotate</span>
 <span id="legend">Depth only &nbsp; &middot; &nbsp; Color indicates height</span></footer>
 <script>
