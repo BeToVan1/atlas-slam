@@ -225,7 +225,7 @@ function start(){
  canvas.onkeydown=e=>{if(!e.key.startsWith('Arrow'))return;e.preventDefault();
  yaw+=.1*((e.key==='ArrowRight')-(e.key==='ArrowLeft'));pitch+=.1*((e.key==='ArrowDown')-(e.key==='ArrowUp'));draw()};
  reset();
- if(path) setupCamera(path,world,norm,idx,mode);
+ if(path) setupCamera(path,world,norm,idx,mode,rgb);
  new ResizeObserver(()=>{const r=Math.min(2,devicePixelRatio);canvas.width=canvas.clientWidth*r;canvas.height=canvas.clientHeight*r;draw()}).observe(canvas);
 }
 try{start()}catch(e){byId('err').textContent=e.message}

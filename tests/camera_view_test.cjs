@@ -42,3 +42,34 @@ test('relief changes color, keeps holes transparent and toggles back exactly', (
   controls.relief.onclick();
   assert.deepEqual(pixels, original);
 });
+
+test('camera view interpolates vertex colors by depth and leaves gaps transparent', () => {
+  const controls = {};
+  const byId = id => controls[id] ??= {
+    setAttribute(name, value) { this[name] = value; },
+    getAttribute(name) { return this[name]; }
+  };
+  let pixels;
+  byId('perspective').getContext = () => ({
+    createImageData: (w,h) => ({data: new Uint8ClampedArray(w*h*4)}),
+    putImageData: image => { pixels = image.data.slice(); }
+  });
+  const viewer = {byId, canvas: {}, document: {querySelector: () => ({})}};
+  vm.runInNewContext(source, viewer);
+  const pose = [1,0,0,0, 0,1,0,0, 0,0,1,0];
+  const camera = {width:16, height:16, lens:[6,6,8,8], poses:[pose], pivot:false};
+  // The center has screen weights 1/4, 1/4, 1/2. Blue is twice as far away.
+  viewer.setupCamera(camera, [-1,-1,-1, 1,-1,-1, 0,2,-2],
+                     [0,0,1, 0,0,1, 0,0,1], [0,1,2], () => {},
+                     [255,0,0, 0,255,0, 0,0,255]);
+  const center = 4*(8*16+8);
+  assert.deepEqual(Array.from(pixels.slice(center,center+4)), [85,85,85,255]);
+  assert.equal(pixels[3], 0);
+  const original = pixels;
+  controls.relief.onclick();
+  assert.notDeepEqual(pixels, original);
+  controls.relief.onclick();
+  assert.deepEqual(pixels, original);
+  controls.solid.onclick();
+  assert.equal(controls.rgb.hidden, false);
+});

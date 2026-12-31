@@ -9,7 +9,8 @@ import cv2
 import numpy as np
 
 from room_scan import BIN
-from surface_view import camera_path
+from color_room import reconstruct
+from surface_view import camera_path, read_obj
 
 REFINE = BIN / "atlas_refine.exe"
 
@@ -88,3 +89,27 @@ class RefineTests(unittest.TestCase):
         self.index.write_text(self.index.read_text().replace("color_1", "color_2"))
         self.assertIn("does not match", self.refine().stderr)
         self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless((BIN / "atlas_room.exe").exists(), "Build atlas_room in Release")
+    def test_colored_reconstruction_wraps_around_and_preserves_rgb_order(self):
+        self.record(37)
+        for photo in self.folder.glob("color_*.png"):
+            texture = cv2.imread(str(photo), cv2.IMREAD_GRAYSCALE)
+            # Distinct red and blue values make reversed channels easy to detect.
+            bgr = cv2.merge([np.full_like(texture, 19), texture, np.full_like(texture, 231)])
+            self.assertTrue(cv2.imwrite(str(photo), bgr))
+        original = self.scan.read_bytes()
+        output = self.folder / "model"
+        viewer = reconstruct(self.folder, output)
+        (xyz, _, _), colors = read_obj(output / "model.obj", with_colors=True)
+        self.assertTrue(np.all(np.abs(colors[:, 0].astype(int) - 231) <= 1))
+        self.assertTrue(np.all(np.abs(colors[:, 2].astype(int) - 19) <= 1))
+        radii = np.linalg.norm(xyz[:, [0, 2]], axis=1)
+        self.assertLess(np.median(np.abs(radii - 2)), .03)
+        angles = np.arctan2(xyz[:, 0], -xyz[:, 2])
+        self.assertTrue(np.all(np.histogram(angles, bins=36, range=(-np.pi, np.pi))[0] > 0))
+        self.assertEqual(len(camera_path(output / "refined.room", False)["poses"]), 37)
+        self.assertIn("Fused camera color", viewer.read_text(encoding="utf-8"))
+        self.assertEqual(self.scan.read_bytes(), original)
+        with self.assertRaises(FileExistsError):
+            reconstruct(self.folder, output)

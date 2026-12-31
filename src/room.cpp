@@ -1,4 +1,9 @@
 #include "room_scan.hpp"
+#ifdef ATLAS_WITH_RGBD
+#include "depth_gaps.hpp"
+#include "keyframe_photos.hpp"
+#include <opencv2/imgproc.hpp>
+#endif
 #include "stationary_check.hpp"
 #ifdef ATLAS_WITH_PANORAMA
 #include "panorama.hpp"
@@ -136,10 +141,9 @@ void integrateForeground(fusion::UniformTSDFVolume& volume, const Eigen::Matrix4
 // grid, a distant background reading cannot clear a block outside this band.
 void integrateSparse(fusion::ScalableTSDFVolume& grid, const Eigen::Matrix4d& extrinsic,
                      const Intrinsics& k, const o3::camera::PinholeCameraIntrinsic& lens,
-                     const o3::geometry::Image& depth) {
-    // Our confirmed float depths are already meters. Select blocks explicitly
-    // so Open3D uses scale 1 and we can reuse our foreground weighting.
-    const auto cloud = o3::geometry::PointCloud::CreateFromDepthImage(depth, lens, extrinsic, 1., 4.1);
+                     const o3::geometry::RGBDImage& image) {
+    // Our float depths are already meters. Use scale 1 for block selection.
+    const auto cloud = o3::geometry::PointCloud::CreateFromDepthImage(image.depth_, lens, extrinsic, 1., 4.1);
     const double side = grid.volume_unit_length_;
     const double band = grid.sdf_trunc_;
     std::unordered_set<Eigen::Vector3i, o3::utility::hash_eigen<Eigen::Vector3i>> touched;
@@ -173,11 +177,18 @@ void integrateSparse(fusion::ScalableTSDFVolume& grid, const Eigen::Matrix4d& ex
         }
         blocks.push_back(unit.volume_.get());
     }
+    // Open3D uses the same lens correction for every colored block in a view.
+    const auto multiplier = image.color_.HasData()
+        ? o3::geometry::Image::CreateDepthToCameraDistanceMultiplierFloatImage(lens) : nullptr;
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
-    for (int i = 0; i < int(blocks.size()); ++i)
-        integrateForeground(*blocks[i], extrinsic, k, depth);
+    for (int i = 0; i < int(blocks.size()); ++i) {
+        if (multiplier)
+            blocks[i]->IntegrateWithDepthToCameraDistanceMultiplier(image, lens, extrinsic, *multiplier);
+        else
+            integrateForeground(*blocks[i], extrinsic, k, image.depth_);
+    }
 }
 
 // Measure how far the mesh extends beyond the initial image. A point inside
@@ -218,10 +229,11 @@ void writeMesh(std::shared_ptr<o3::geometry::TriangleMesh> mesh, const std::stri
     mesh->RemoveUnreferencedVertices();
     if (mesh->triangles_.empty()) throw std::runtime_error("No connected room surfaces");
     if (trial) trial->scoreMesh(name + "_after_pruning", *mesh);
-    mesh = mesh->FilterSmoothTaubin(4);
+    // Smooth geometry without blurring recorded colors.
+    mesh = mesh->FilterSmoothTaubin(4, .5, -.53, o3::geometry::TriangleMesh::FilterScope::Vertex);
     mesh->ComputeVertexNormals();
     mesh->triangle_normals_.clear();
-    if (!o3::io::WriteTriangleMesh(output, *mesh, false, false, true, false, false))
+    if (!o3::io::WriteTriangleMesh(output, *mesh, false, false, true, mesh->HasVertexColors(), false))
         throw std::runtime_error("Room mesh export failed");
     std::cout << count << " views, " << mesh->triangles_.size() << " triangles. Extents (m): "
               << (mesh->GetMaxBound()-mesh->GetMinBound()).transpose() << '\n';
@@ -264,7 +276,9 @@ Pose3D readAlignment(const std::string& path) {
 
 void reconstruct(const std::string& path, const std::string& output, FusionMode mode,
                  bool pivot, bool fine, CheckOptions check = {}, int minDepthCm = 0,
-                 const std::vector<AdditionalScan>& additional = {}, int movingMinDepthCm = 0) {
+                 const std::vector<AdditionalScan>& additional = {}, int movingMinDepthCm = 0,
+                 const std::string& photoFolder = {}) {
+    const bool colored = !photoFolder.empty();
     const bool sparse = mode == FusionMode::Sparse;
     const bool consensus = mode == FusionMode::Consensus || mode == FusionMode::PreserveNear || sparse;
     std::ifstream in(path, std::ios::binary);
@@ -274,6 +288,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     in.read(magic, 4);
     const std::string format(magic,4);
     if (format != "ATR1" && format != "ATS1") throw std::runtime_error("Invalid room file");
+    if (colored && format != "ATR1") throw std::invalid_argument("Expected recorded RGB-D keyframes");
     if (pivot && format == "ATS1") throw std::invalid_argument("The simulated camera changes position");
     const int w = read<std::int32_t>(in), h = read<std::int32_t>(in);
     const double fx = read<double>(in), fy = read<double>(in);
@@ -350,11 +365,18 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
     const o3::camera::PinholeCameraIntrinsic lens(width,height,k.fx,k.fy,k.cx,k.cy);
     o3::geometry::RGBDImage image;
     image.depth_.Prepare(width,height,1,sizeof(float));
+#ifdef ATLAS_WITH_RGBD
+    std::optional<atlas::KeyframePhotos> photos;
+    if (colored) {
+        photos.emplace(photoFolder);
+        image.color_.Prepare(width, height, 3, 1);
+    }
+#endif
     // Express both grid spacings relative to the original 8 m cube so mesh
     // cleanup keeps the same approximate minimum area in every mode.
     constexpr int defaultResolution = 256;
-    const int resolution = sparse ? (fine ? 800 : 400) : (fine ? 400 : defaultResolution);
-    const double truncationMeters = check.truncationCm / 100.0;
+    const int resolution = (sparse || colored) ? (fine ? 800 : 400) : (fine ? 400 : defaultResolution);
+    const double truncationMeters = colored ? .06 : check.truncationCm / 100.0;
     std::unique_ptr<fusion::UniformTSDFVolume> volume;
     std::unique_ptr<fusion::ScalableTSDFVolume> grid;
     auto reportStorage = [](std::size_t cells) {
@@ -362,16 +384,16 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
         std::cout << "TSDF voxel storage: " << cells << " x " << bytesPerCell
                   << " bytes = " << cells * bytesPerCell / (1024. * 1024.) << " MiB\n";
     };
-    if (sparse) {
-        grid = std::make_unique<fusion::ScalableTSDFVolume>(
-            8. / resolution, truncationMeters, fusion::TSDFVolumeColorType::NoColor, 16);
+    if (sparse || colored) {
+        const auto type = colored ? fusion::TSDFVolumeColorType::RGB8 : fusion::TSDFVolumeColorType::NoColor;
+        grid = std::make_unique<fusion::ScalableTSDFVolume>(8. / resolution, truncationMeters, type, 16);
         std::cout << "Sparse TSDF grid: 16 per block axis, ";
     } else {
         volume = std::make_unique<fusion::UniformTSDFVolume>(
             8., resolution, truncationMeters, fusion::TSDFVolumeColorType::NoColor, Eigen::Vector3d(-4,-4,-4));
         std::cout << "TSDF grid: " << resolution << " per axis, ";
     }
-    std::cout << 800. / resolution << " cm voxels, " << check.truncationCm << " cm truncation\n";
+    std::cout << 800. / resolution << " cm voxels, " << 100 * truncationMeters << " cm truncation\n";
     if (volume) reportStorage(volume->voxels_.size());
     int count = 0;
     std::uint64_t raw = 0, fused = 0;
@@ -383,7 +405,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
         extrinsic.row(1) *= -1;
         extrinsic.col(2) *= -1;
         if (grid)
-            integrateSparse(*grid, extrinsic, k, lens, image.depth_);
+            integrateSparse(*grid, extrinsic, k, lens, image);
         else if (mode == FusionMode::PreserveNear)
             integrateForeground(*volume, extrinsic, k, image.depth_);
         else
@@ -415,6 +437,15 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
                 if (int(views.size()) > next+radius) integrateNext();
             } else {
                 filterDepth(mm, image.depth_);
+#ifdef ATLAS_WITH_RGBD
+                if (photos) {
+                    atlas::fillSmallGaps(image.depth_.PointerAs<float>(), width, height);
+                    // Write RGB directly into Open3D's image. OpenCV loads BGR.
+                    const auto bgr = photos->next(count, *last, width, height);
+                    cv::Mat rgb(height, width, CV_8UC3, image.color_.data_.data());
+                    cv::cvtColor(bgr, rgb, cv::COLOR_BGR2RGB);
+                }
+#endif
                 integrate(toReference * pose);
             }
         }
@@ -424,6 +455,9 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
             throw std::runtime_error("A room capture has no usable depth after filtering");
     };
     fuseScan(in, Pose3D::Identity(), minDepthCm);
+#ifdef ATLAS_WITH_RGBD
+    if (photos) photos->finish();
+#endif
     // Every alignment maps directly into the first scan's coordinate system.
     for (std::size_t i = 0; i < additional.size(); ++i) {
         const int cutoff = movingMinDepthCm ? movingMinDepthCm : minDepthCm;
@@ -438,9 +472,10 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
         reportStorage(grid->volume_units_.size() * n * n * n);
     }
     auto mesh = grid ? grid->ExtractTriangleMesh() : volume->ExtractTriangleMesh();
+    if (colored && !mesh->HasVertexColors()) throw std::runtime_error("No colored surfaces found");
     // A fixed surface area produces roughly scale^2 times as many triangles.
     const double scale = double(resolution) / defaultResolution;
-    const auto minTriangles = static_cast<std::size_t>(std::lround(80 * scale * scale));
+    const auto minTriangles = static_cast<std::size_t>(std::lround((colored ? 10 : 80) * scale * scale));
     if (check.compareCleanup) {
         const std::filesystem::path base(output);
         for (const int limit : {0, 20, 80}) {
@@ -456,7 +491,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
 
 int main(int argc, char** argv) try {
     FusionMode mode = FusionMode::Standard;
-    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--sparse|--panorama] [--pivot] [--fine] [--min-depth-cm N] [--add-scan moving.room alignment.txt]... [--moving-min-depth-cm N] | --demo scan.room | --stationary-check clip.atlas new_folder [--compare-cleanup|--compare-truncation]";
+    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--sparse|--panorama|--rgb KEYFRAME_DIRECTORY] [--pivot] [--fine] [--min-depth-cm N] [--add-scan moving.room alignment.txt]... [--moving-min-depth-cm N] | --demo scan.room | --stationary-check clip.atlas new_folder [--compare-cleanup|--compare-truncation]";
     if (argc >= 2 && std::string(argv[1]) == "--stationary-check") {
         const bool compareCleanup = argc == 5 && std::string(argv[4]) == "--compare-cleanup";
         const bool compareTruncation = argc == 5 && std::string(argv[4]) == "--compare-truncation";
@@ -483,12 +518,17 @@ int main(int argc, char** argv) try {
         throw std::invalid_argument(usage);
     bool pivot = false;
     bool fine = false;
+    std::string photoFolder;
     std::vector<AdditionalScan> additional;
     int minDepthCm = 0, movingMinDepthCm = 0;
     for (int i = 3; i < argc; ++i) {
         const std::string flag(argv[i]);
         if (flag == "--pivot" && !pivot) pivot = true;
         else if (flag == "--fine" && !fine) fine = true;
+#ifdef ATLAS_WITH_RGBD
+        else if (flag == "--rgb" && photoFolder.empty() && i+1 < argc && *argv[i+1])
+            photoFolder = argv[++i];
+#endif
         else if (flag == "--add-scan" && i + 2 < argc) {
             additional.push_back({argv[i+1], readAlignment(argv[i+2])});
             i += 2;
@@ -508,6 +548,8 @@ int main(int argc, char** argv) try {
         else if (flag == "--preserve-near" && mode == FusionMode::Standard) mode = FusionMode::PreserveNear;
         else throw std::invalid_argument(usage);
     }
+    if (!photoFolder.empty() && (mode != FusionMode::Standard || pivot || !additional.empty()))
+        throw std::invalid_argument("Use --rgb with a single keyframe scan and its full poses");
     if (movingMinDepthCm && additional.empty())
         throw std::invalid_argument("--moving-min-depth-cm requires --add-scan");
     if (mode == FusionMode::Panorama && !additional.empty())
@@ -519,7 +561,7 @@ int main(int argc, char** argv) try {
         const std::filesystem::path out(argv[2]);
         if (out.extension() != ".obj" || std::filesystem::exists(out))
             throw std::invalid_argument("Choose a new .obj path");
-        reconstruct(argv[1],argv[2],mode,pivot,fine,{},minDepthCm,additional,movingMinDepthCm);
+        reconstruct(argv[1],argv[2],mode,pivot,fine,{},minDepthCm,additional,movingMinDepthCm,photoFolder);
     }
 } catch (const std::ios_base::failure&) {
     std::cerr << "Incomplete room capture or I/O error\n";

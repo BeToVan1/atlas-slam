@@ -1,11 +1,10 @@
 #include "visual_motion.hpp"
+#include "keyframe_photos.hpp"
 #include <open3d/pipelines/registration/GlobalOptimization.h>
 #include <open3d/pipelines/registration/PoseGraph.h>
-#include <opencv2/imgcodecs.hpp>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <sstream>
 
 namespace {
 namespace fs = std::filesystem;
@@ -58,10 +57,7 @@ reg::PoseGraph buildGraph(const fs::path& folder, std::size_t& stride) {
     if (bytes % stride || bytes / stride < 2 || bytes / stride > 600)
         throw std::runtime_error("Expected 2 to 600 complete keyframes");
     const int count = static_cast<int>(bytes / stride);
-    std::ifstream index(folder / "frames.csv");
-    std::string line;
-    if (!std::getline(index, line) || line != "room_index,depth_sequence,depth_us,color_us,color_file")
-        throw std::runtime_error("Expected the recorder's frames.csv");
+    atlas::KeyframePhotos photos(folder);
 
     reg::PoseGraph graph;
     RgbdFrame first{}, previous{}, older{};
@@ -73,17 +69,7 @@ reg::PoseGraph buildGraph(const fs::path& folder, std::size_t& stride) {
             for (int c = 0; c < 4; ++c) pose.matrix()(r,c) = read<double>(file);
         if (!validPose(pose)) throw std::runtime_error("Invalid tracked pose");
         file.read(reinterpret_cast<char*>(mm.data()), mm.size() * sizeof(mm[0]));
-        const auto name = "color_" + std::to_string(i) + ".png";
-        if (!std::getline(index, line)) throw std::runtime_error("Missing keyframe index row");
-        std::istringstream row(line);
-        std::string id, seq, depthUs, colorUs, photo;
-        if (!std::getline(row, id, ',') || !std::getline(row, seq, ',') ||
-            !std::getline(row, depthUs, ',') || !std::getline(row, colorUs, ',') ||
-            !std::getline(row, photo) || id != std::to_string(i) ||
-            seq != std::to_string(sequence) || photo != name)
-            throw std::runtime_error("Keyframe index does not match depth.room");
-        RgbdFrame current{{sequence, w, h, k, {}}, cv::imread((folder / name).string()), 0, 0};
-        if (current.bgr.size() != cv::Size(w, h)) throw std::runtime_error("Missing or invalid " + name);
+        RgbdFrame current{{sequence, w, h, k, {}}, photos.next(i, sequence, w, h), 0, 0};
         current.depth.meters.reserve(mm.size());
         for (auto z : mm) current.depth.meters.push_back(z * .001);
 
@@ -104,7 +90,7 @@ reg::PoseGraph buildGraph(const fs::path& folder, std::size_t& stride) {
         older = std::move(previous);
         previous = std::move(current);
     }
-    if (std::getline(index, line)) throw std::runtime_error("Unexpected extra keyframe row");
+    photos.finish();
     return graph;
 }
 }

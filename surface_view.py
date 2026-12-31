@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 
-def read_obj(path):
+def read_obj(path, *, with_colors=False):
     vertices, normals, faces = [], [], []
     with path.open(encoding="utf-8") as stream:
         for line in stream:
@@ -22,6 +22,12 @@ def read_obj(path):
             elif fields[0] == "f":
                 faces.append([int(v.split("/")[0]) - 1 for v in fields[1:]])
     xyz = np.asarray(vertices, dtype="<f4")
+    if with_colors:
+        if xyz.shape != (len(vertices), 6):
+            raise ValueError("Expected an RGB triplet after every vertex")
+        xyz, colors = xyz[:, :3], xyz[:, 3:]
+        if not np.isfinite(colors).all() or np.any((colors < 0) | (colors > 1)):
+            raise ValueError("Invalid vertex colors")
     n = np.asarray(normals, dtype="<f4")
     triangles = np.asarray(faces, dtype=np.int64)
     if (xyz.shape != (len(vertices), 3) or n.shape != xyz.shape or
@@ -29,7 +35,10 @@ def read_obj(path):
             not np.isfinite(xyz).all() or not np.isfinite(n).all() or
             triangles.min() < 0 or triangles.max() >= len(vertices)):
         raise ValueError("Expected an ATLAS OBJ with triangular faces and vertex normals")
-    return xyz, n, triangles.astype("<u4")
+    mesh = xyz, n, triangles.astype("<u4")
+    if with_colors:
+        return mesh, np.rint(colors * 255).astype(np.uint8)
+    return mesh
 
 
 def camera_path(scan, pivot=False, additional=None):

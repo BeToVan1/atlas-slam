@@ -28,7 +28,7 @@ function reliefLight(depth, w, h, x, y, samples) {
 
 // Project the saved triangles from a recorded pose. The viewer contains no
 // depth frames, so any holes in the mesh remain visible along the path.
-function setupCamera(path, world, normals, faces, orbitMode) {
+function setupCamera(path, world, normals, faces, orbitMode, rgb) {
   const view = byId('perspective'), slider = byId('position');
   const ctx = view.getContext('2d');
   const w = view.width = path.width, h = view.height = path.height;
@@ -37,6 +37,7 @@ function setupCamera(path, world, normals, faces, orbitMode) {
   const light = new Float32Array(world.length/3);
   const depth = new Float32Array(w*h);
   const brightness = new Float32Array(w*h);
+  const color = rgb?.length ? new Uint8ClampedArray(w*h*3) : null;
   const relief = byId('relief'), samples = reliefSamples(w);
   let useRelief = false;
   const image = ctx.createImageData(w,h);
@@ -87,6 +88,11 @@ function setupCamera(path, world, normals, faces, orbitMode) {
         if (inv<=depth[slot]) continue;
         depth[slot]=inv;
         brightness[slot]=(A*light[a/3]+B*light[b/3]+C*light[c/3])/inv;
+        if (color) {
+          // Use the same perspective-correct weights as the visible triangle.
+          for (let channel=0; channel<3; ++channel)
+            color[3*slot+channel]=(A*rgb[a+channel]+B*rgb[b+channel]+C*rgb[c+channel])/inv;
+        }
       }
     }
     paintCamera();
@@ -104,6 +110,10 @@ function setupCamera(path, world, normals, faces, orbitMode) {
         image.data[k]=tone;
         image.data[k+1]=tone*.99;
         image.data[k+2]=tone*.96;
+      } else if (color) {
+        image.data[k]=color[3*slot];
+        image.data[k+1]=color[3*slot+1];
+        image.data[k+2]=color[3*slot+2];
       } else {
         const far=Math.min(1, Math.max(0,(1/inv-.6)/2.4));
         image.data[k]=value*(122-58*far);
@@ -112,7 +122,8 @@ function setupCamera(path, world, normals, faces, orbitMode) {
       }
       image.data[k+3]=255;
     }
-    legend.textContent=useRelief ? 'Relief shading · Dark gaps indicate missing surfaces' : 'Near · mint     /     Far · blue';
+    legend.textContent=useRelief ? 'Relief shading · Dark gaps indicate missing surfaces' :
+        color ? 'Fused camera color · Gaps indicate missing surfaces' : 'Near · mint     /     Far · blue';
     ctx.putImageData(image,0,0);
   }
 
@@ -122,8 +133,10 @@ function setupCamera(path, world, normals, faces, orbitMode) {
     view.hidden=byId('scrub').hidden=!camera;
     byId('inside').hidden=byId('reset').hidden=camera;
     button.setAttribute('aria-pressed',String(camera));
-    hint.textContent=camera ? 'Move the slider to follow the scan' : orbitHint;
-    legend.textContent=orbitLegend;
+    hint.textContent=camera ? 'Move the slider to follow the scan or select Surface to orbit' : orbitHint;
+    if (color) byId('rgb').hidden=camera;
+    legend.textContent=color && byId('rgb').getAttribute('aria-pressed')==='false'
+        ? 'Color indicates height' : orbitLegend;
     if (camera) {
       for (const id of ['solid','points']) byId(id).setAttribute('aria-pressed','false');
       renderPose();
@@ -140,5 +153,5 @@ function setupCamera(path, world, normals, faces, orbitMode) {
   byId('solid').onclick=()=>select(false);
   byId('points').onclick=()=>select(false,true);
   slider.oninput=renderPose;
-  select(path.pivot);
+  select(Boolean(color) || path.pivot);
 }

@@ -1,3 +1,4 @@
+#include "depth_gaps.hpp"
 #include "recording.hpp"
 #include "geometry.hpp"
 #include "reproject.hpp"
@@ -96,39 +97,6 @@ std::vector<float> consensus(const std::vector<DepthFrame>& frames, Crop crop, b
     return result;
 }
 
-// Estimate short missing runs only between similar depths. Both passes read
-// the same input so an estimate can never become an endpoint for another gap.
-std::vector<float> fillSmallGaps(const std::vector<float>& depth, int width, int height) {
-    constexpr int maxGap = 6;
-    constexpr float tolerance = .03f;
-    auto result = depth;
-    auto scan = [&](int start, int stride, int length) {
-        int left = -1;
-        for (int right = 0; right < length; ++right) {
-            const float b = depth[start + right * stride];
-            if (!b) continue;
-            const int span = right - left;
-            if (left >= 0 && span > 1 && span <= maxGap + 1) {
-                const float a = depth[start + left * stride];
-                if (std::abs(a - b) <= tolerance) {
-                    for (int step = 1; step < span; ++step) {
-                        const float estimate = a + (b - a) * step / span;
-                        float& value = result[start + (left + step) * stride];
-                        if (!value) value = estimate;
-                        else if (std::abs(value - estimate) <= tolerance)
-                            value = (value + estimate) / 2;
-                        else value = 0; // Horizontal and vertical estimates disagree.
-                    }
-                }
-            }
-            left = right;
-        }
-    };
-    for (int y = 0; y < height; ++y) scan(y * width, 1, width);
-    for (int x = 0; x < width; ++x) scan(x, width, height);
-    return result;
-}
-
 std::shared_ptr<o3::geometry::TriangleMesh> reconstruct(const std::vector<DepthFrame>& frames,
                                                        Crop crop, SurfaceOptions limits) {
     const auto& f = frames.front();
@@ -156,7 +124,7 @@ std::shared_ptr<o3::geometry::TriangleMesh> reconstruct(const std::vector<DepthF
         }
     }
 
-    if (limits.fillSmallGaps) depth = fillSmallGaps(depth, f.width, f.height);
+    if (limits.fillSmallGaps) atlas::fillSmallGaps(depth.data(), f.width, f.height);
 
     // Keep the image grid as a lookup into the compact vertex list.
     auto mesh = std::make_shared<o3::geometry::TriangleMesh>();
