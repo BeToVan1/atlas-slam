@@ -10,7 +10,7 @@ from room_scan import BIN
 from surface_view import read_obj, write_viewer
 
 
-def reconstruct(folder, output, *, fine=False, depth_fill=None, photo_detail=False):
+def reconstruct(folder, output, *, fine=False, depth_fill=None, photo_detail=False, flat_patch=None):
     """Refine poses from measured frames before optionally estimating missing depths."""
     if not (folder / "depth.room").is_file() or not (folder / "frames.csv").is_file():
         raise ValueError("Choose an ATLAS RGB-D keyframe folder with depth.room and frames.csv")
@@ -32,6 +32,15 @@ def reconstruct(folder, output, *, fine=False, depth_fill=None, photo_detail=Fal
         complete_scan(scan, folder, completed, depth_fill)
         scan = completed
         print(f"Using estimated depths ({depth_fill}). Original measurements remain in refined.room.")
+    if flat_patch:
+        try:
+            from flat_patch import patch_scan
+        except ImportError as error:
+            raise ValueError("Flat patches require opencv-python and scipy") from error
+        patched = output / "patched.room"
+        views = patch_scan(output / "refined.room", scan, patched, flat_patch[0], flat_patch[1:])
+        scan = patched
+        print(f"Manual plane estimate in views {views}. Original measurements remain in refined.room.")
     command = [fuse, scan, obj, "--rgb", folder, "--min-depth-cm", "45"]
     if fine:
         command.append("--fine")
@@ -56,13 +65,16 @@ if __name__ == "__main__":
     parser.add_argument("--depth-fill", choices=("careful", "wide"),
                         help="Estimate nearby missing depths before fusion (requires SciPy and OpenCV)")
     parser.add_argument("--no-open", action="store_true", help="Save without launching the viewer")
+    parser.add_argument("--flat-patch", type=int, nargs=9,
+                        metavar=("VIEW", "X1", "Y1", "X2", "Y2", "X3", "Y3", "X4", "Y4"),
+                        help="Estimate one solid flat surface using a 1-based view and four pixel corners in order")
     parser.add_argument("--photo-detail", action="store_true",
                         help="Embed visible photo patches in the viewer (requires SciPy and OpenCV)")
     args = parser.parse_args()
     output = args.folder / datetime.now().strftime("model_%Y%m%d_%H%M%S_%f")
     try:
         page = reconstruct(args.folder, output, fine=args.fine, depth_fill=args.depth_fill,
-                           photo_detail=args.photo_detail).resolve()
+                           photo_detail=args.photo_detail, flat_patch=args.flat_patch).resolve()
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Could not reconstruct the scan. {error}\n")
     print("Viewer", page)
