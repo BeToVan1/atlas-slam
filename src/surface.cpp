@@ -47,10 +47,11 @@ void alignFrames(std::vector<DepthFrame>& frames) {
     frames = std::move(aligned);
 }
 
-struct AdaptiveLimits {
+struct SurfaceOptions {
     bool consensus = false;
     bool neighbors = false;
     bool edges = false;
+    bool fillSmallGaps = false;
 };
 
 // A fixed disparity error gives roughly quadratic depth error. Each check
@@ -95,13 +96,46 @@ std::vector<float> consensus(const std::vector<DepthFrame>& frames, Crop crop, b
     return result;
 }
 
+// Estimate short missing runs only between similar depths. Both passes read
+// the same input so an estimate can never become an endpoint for another gap.
+std::vector<float> fillSmallGaps(const std::vector<float>& depth, int width, int height) {
+    constexpr int maxGap = 6;
+    constexpr float tolerance = .03f;
+    auto result = depth;
+    auto scan = [&](int start, int stride, int length) {
+        int left = -1;
+        for (int right = 0; right < length; ++right) {
+            const float b = depth[start + right * stride];
+            if (!b) continue;
+            const int span = right - left;
+            if (left >= 0 && span > 1 && span <= maxGap + 1) {
+                const float a = depth[start + left * stride];
+                if (std::abs(a - b) <= tolerance) {
+                    for (int step = 1; step < span; ++step) {
+                        const float estimate = a + (b - a) * step / span;
+                        float& value = result[start + (left + step) * stride];
+                        if (!value) value = estimate;
+                        else if (std::abs(value - estimate) <= tolerance)
+                            value = (value + estimate) / 2;
+                        else value = 0; // Horizontal and vertical estimates disagree.
+                    }
+                }
+            }
+            left = right;
+        }
+    };
+    for (int y = 0; y < height; ++y) scan(y * width, 1, width);
+    for (int x = 0; x < width; ++x) scan(x, width, height);
+    return result;
+}
+
 std::shared_ptr<o3::geometry::TriangleMesh> reconstruct(const std::vector<DepthFrame>& frames,
-                                                       Crop crop, AdaptiveLimits limits) {
+                                                       Crop crop, SurfaceOptions limits) {
     const auto& f = frames.front();
     const auto& k = f.intrinsics;
     const auto stable = consensus(frames, crop, limits.consensus);
     std::vector<float> depth(stable.size());
-    // Average nearby depths on the same side of an edge. Never fill holes.
+    // Average nearby depths on the same side of an edge before optional interpolation.
     for (int y = 0; y < f.height; ++y) {
         for (int x = 0; x < f.width; ++x) {
             const int i = y * f.width + x;
@@ -121,6 +155,8 @@ std::shared_ptr<o3::geometry::TriangleMesh> reconstruct(const std::vector<DepthF
             if (count >= 8) depth[i] = static_cast<float>(sum/count);
         }
     }
+
+    if (limits.fillSmallGaps) depth = fillSmallGaps(depth, f.width, f.height);
 
     // Keep the image grid as a lookup into the compact vertex list.
     auto mesh = std::make_shared<o3::geometry::TriangleMesh>();
@@ -174,16 +210,18 @@ std::shared_ptr<o3::geometry::TriangleMesh> reconstruct(const std::vector<DepthF
 
 int main(int argc, char** argv) try {
     constexpr auto usage = "Usage: atlas_surface clip.atlas output.obj left top right bottom near_m far_m "
-                           "[--align] [--adaptive-consensus] [--adaptive-neighbors] [--adaptive-edges]";
+                           "[--align] [--adaptive-consensus] [--adaptive-neighbors] [--adaptive-edges] "
+                           "[--fill-small-gaps]";
     if (argc < 9) throw std::invalid_argument(usage);
     bool align = false;
-    AdaptiveLimits limits;
+    SurfaceOptions limits;
     for (int i = 9; i < argc; ++i) {
         const std::string option(argv[i]);
         if (option == "--align" && !align) align = true;
         else if (option == "--adaptive-consensus" && !limits.consensus) limits.consensus = true;
         else if (option == "--adaptive-neighbors" && !limits.neighbors) limits.neighbors = true;
         else if (option == "--adaptive-edges" && !limits.edges) limits.edges = true;
+        else if (option == "--fill-small-gaps" && !limits.fillSmallGaps) limits.fillSmallGaps = true;
         else throw std::invalid_argument(usage);
     }
     const std::filesystem::path out(argv[2]);

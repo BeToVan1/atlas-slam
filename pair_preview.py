@@ -115,7 +115,7 @@ def combine(first, second, rotation, translation, lens, shape):
     return combined, np.vstack([rgb, colors[used]])
 
 
-def preview(reference, moving, output):
+def preview(reference, moving, output, *, fill_small_gaps=False):
     if output.exists() or output.suffix.lower() != ".html":
         raise ValueError("Choose a new .html file")
     anchor = snapshot(reference)
@@ -124,7 +124,8 @@ def preview(reference, moving, output):
         surfaces = []
         for i, folder in enumerate((reference, moving)):
             obj = Path(temp) / f"view{i}.obj"
-            build_surface(folder, obj, adaptive_edges=True, adaptive_consensus=True, adaptive_neighbors=True)
+            build_surface(folder, obj, adaptive_edges=True, adaptive_consensus=True,
+                          adaptive_neighbors=True, fill_small_gaps=fill_small_gaps)
             mesh = read_obj(obj)
             rgb = registered_colors(mesh[0], folder / "color.png", folder / "depth.atlas")
             surfaces.append((*mesh, rgb))
@@ -138,8 +139,10 @@ if __name__ == "__main__":
     parser.add_argument("reference", type=Path)
     parser.add_argument("moving", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--fill-small-gaps", action="store_true",
+                        help="Interpolate short depth gaps in each view before combining")
     args = parser.parse_args()
     try:
-        preview(args.reference, args.moving, args.output)
+        preview(args.reference, args.moving, args.output, fill_small_gaps=args.fill_small_gaps)
     except (ValueError, OSError, subprocess.CalledProcessError, cv2.error) as error:
         parser.exit(1, f"{error}\n")

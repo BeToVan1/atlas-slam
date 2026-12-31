@@ -67,7 +67,7 @@ class SurfaceTests(unittest.TestCase):
             f.write(b"E")
 
     def reconstruct(self, crop=(0, 0, 64, 48), near=.5, far=2, align=False, adaptive=False,
-                    consensus=False, neighbors=False):
+                    consensus=False, neighbors=False, fill=False):
         args = [EXE, self.clip, self.mesh, *map(str, crop), str(near), str(far)]
         if align:
             args.append("--align")
@@ -77,7 +77,64 @@ class SurfaceTests(unittest.TestCase):
             args.append("--adaptive-consensus")
         if neighbors:
             args.append("--adaptive-neighbors")
+        if fill:
+            args.append("--fill-small-gaps")
         return subprocess.run(args, capture_output=True, text=True, timeout=20)
+
+    def test_short_gaps_on_a_known_plane(self):
+        # Withhold a six-pixel stripe from a known flat surface in both orientations.
+        for vertical in (False, True):
+            with self.subTest(vertical=vertical):
+                frames = np.full((3, 48, 64), 1.5)
+                if vertical:
+                    frames[:, :, 25:31] = 0
+                else:
+                    frames[:, 20:26, :] = 0
+                self.record(frames)
+                result = self.reconstruct(fill=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                points, _, faces = read_obj(self.mesh)
+                self.assertEqual(len(faces), 2 * 47 * 63)
+                np.testing.assert_allclose(points[:, 2], -1.5, atol=1e-5)
+                self.mesh.unlink()
+
+    def test_gap_limit_and_depth_jump(self):
+        # At 3 m adaptive edges would permit 5 cm, but interpolation must not.
+        for gap, jump in [(7, 0.), (2, .05)]:
+            with self.subTest(gap=gap):
+                frames = np.full((3, 48, 64), 3.)
+                frames[:, :, 24:24+gap] = 0
+                frames[:, :, 24+gap:] += jump
+                self.record(frames)
+                result = self.reconstruct(far=4, fill=True, adaptive=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                _, _, faces = read_obj(self.mesh)
+                self.assertEqual(len(faces), 2 * 47 * (62-gap))
+                self.mesh.unlink()
+
+    def test_gap_estimates_cannot_seed_another_gap(self):
+        frames = np.ones((3, 48, 64))
+        frames[:, 22:27, 20:40] = 0
+        # The notches fill horizontally. Reusing those estimates would shrink
+        # the middle columns' seven-pixel gap to five and wrongly fill them.
+        frames[:, 21:28, 29:31] = 0
+        self.record(frames)
+        result = self.reconstruct(fill=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        points, _, _ = read_obj(self.mesh)
+        self.assertEqual(len(points), 64 * 48 - 2 * 5)
+
+    def test_conflicting_gap_estimates_leave_a_hole(self):
+        # Left and right suggest 1 m, above and below suggest 1.5 m.
+        frames = np.ones((3, 48, 64))
+        # Six columns keep each strip above the 130-triangle cleanup threshold.
+        frames[:, :, 29:35] = 1.5
+        frames[:, 22:26, 29:35] = 0
+        self.record(frames)
+        result = self.reconstruct(fill=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        points, _, _ = read_obj(self.mesh)
+        self.assertEqual(len(points), 64 * 48 - 6 * 4)
 
     def test_adaptive_consensus_requires_repeated_depth(self):
         # Nine frames require at least three readings and two close to the median.
