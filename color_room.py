@@ -10,8 +10,8 @@ from room_scan import BIN
 from surface_view import read_obj, write_viewer
 
 
-def reconstruct(folder, output, *, fine=False):
-    """Keep the original recording intact and put all three results together."""
+def reconstruct(folder, output, *, fine=False, depth_fill=None):
+    """Refine poses from measured frames before optionally estimating missing depths."""
     if not (folder / "depth.room").is_file() or not (folder / "frames.csv").is_file():
         raise ValueError("Choose an ATLAS RGB-D keyframe folder with depth.room and frames.csv")
     refine, fuse = BIN / "atlas_refine.exe", BIN / "atlas_room.exe"
@@ -23,6 +23,15 @@ def reconstruct(folder, output, *, fine=False):
     viewer = output / "viewer.html"
     env = dict(os.environ, OMP_NUM_THREADS="4")
     subprocess.run([refine, folder, scan], check=True, env=env)
+    if depth_fill:
+        try:
+            from depth_completion import complete_scan
+        except ImportError as error:
+            raise ValueError("Depth completion requires opencv-python and scipy") from error
+        completed = output / "estimated.room"
+        complete_scan(scan, folder, completed, depth_fill)
+        scan = completed
+        print(f"Using estimated depths ({depth_fill}). Original measurements remain in refined.room.")
     command = [fuse, scan, obj, "--rgb", folder, "--min-depth-cm", "45"]
     if fine:
         command.append("--fine")
@@ -36,11 +45,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="Folder saved by atlas_keyframes")
     parser.add_argument("--fine", action="store_true", help="Use 1 cm voxels instead of 2 cm")
+    parser.add_argument("--depth-fill", choices=("careful", "wide"),
+                        help="Estimate nearby missing depths before fusion (requires SciPy and OpenCV)")
     parser.add_argument("--no-open", action="store_true", help="Save without launching the viewer")
     args = parser.parse_args()
     output = args.folder / datetime.now().strftime("model_%Y%m%d_%H%M%S_%f")
     try:
-        page = reconstruct(args.folder, output, fine=args.fine).resolve()
+        page = reconstruct(args.folder, output, fine=args.fine, depth_fill=args.depth_fill).resolve()
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Could not reconstruct the scan. {error}\n")
     print("Viewer", page)
