@@ -14,6 +14,20 @@ ROOT = Path(__file__).resolve().parent
 BIN = ROOT / "build/live/Release"
 
 
+def build_surface(folder, mesh, *, adaptive_edges, adaptive_consensus, adaptive_neighbors):
+    with Image.open(folder / "color.png") as image:
+        width, height = image.size
+    command = [BIN / "atlas_surface.exe", folder / "depth.atlas", mesh, "0", "0",
+               str(width), str(height), "0.45", "3.5"]
+    if adaptive_edges:
+        command.append("--adaptive-edges")
+    if adaptive_consensus:
+        command.append("--adaptive-consensus")
+    if adaptive_neighbors:
+        command.append("--adaptive-neighbors")
+    subprocess.run(command, check=True)
+
+
 def render(folder, *, adaptive_edges=False, adaptive_consensus=False, adaptive_neighbors=False):
     depth, color = folder / "depth.atlas", folder / "color.png"
     # Keep the original filenames and give each additional experiment its own output.
@@ -25,20 +39,11 @@ def render(folder, *, adaptive_edges=False, adaptive_consensus=False, adaptive_n
     output = folder / f"preview{suffix}.html"
     if output.exists():
         raise FileExistsError(f"Preview already exists at {output}")
-    with Image.open(color) as image:
-        width, height = image.size
     # A single pose is intentional. Only the first frame has a matching photo.
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         mesh = Path(temp) / "snapshot.obj"
-        command = [BIN / "atlas_surface.exe", depth, mesh, "0", "0",
-                   str(width), str(height), "0.45", "3.5"]
-        if adaptive_edges:
-            command.append("--adaptive-edges")
-        if adaptive_consensus:
-            command.append("--adaptive-consensus")
-        if adaptive_neighbors:
-            command.append("--adaptive-neighbors")
-        subprocess.run(command, check=True)
+        build_surface(folder, mesh, adaptive_edges=adaptive_edges,
+                      adaptive_consensus=adaptive_consensus, adaptive_neighbors=adaptive_neighbors)
         export(mesh, output, rgb=color, reference=depth)
     return output
 

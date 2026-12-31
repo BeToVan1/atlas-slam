@@ -25,6 +25,7 @@ footer{border-top:1px solid #213748;font-size:13px;justify-content:space-between
 <body><header><strong>ATLAS</strong><h1>Surface inspector</h1>
 <nav><button id="camera" hidden aria-pressed="false">Camera view</button><button aria-pressed="true" id="solid">Surface</button><button aria-pressed="false" id="points">Points</button>
 <button id="rgb" hidden aria-pressed="true">Camera color</button>
+<button id="second" hidden aria-pressed="true">Second view</button>
 <button id="inside" hidden aria-pressed="true">Cutaway</button><button id="reset">Reset view</button></nav></header>
 <main><canvas aria-label="Interactive 3D depth mesh" tabindex="0"></canvas>
 <canvas hidden id="perspective" aria-label="Mesh projected from the selected camera pose"></canvas>
@@ -49,7 +50,24 @@ function start(){
  const path=@PATH@;
  const world=path ? pos.slice() : null;
  const fmt=n=>n.toLocaleString('en-US');
- byId('info').innerHTML=fmt(pos.length/3)+' vertices<br>'+fmt(idx.length/3)+' triangles';
+ const firstCounts=@FIRST_COUNTS@;
+ let vertexCount=pos.length/3,indexCount=idx.length;
+ function counts(){
+  byId('info').innerHTML=fmt(vertexCount)+' vertices<br>'+fmt(indexCount/3)+' triangles';
+ }
+ counts();
+ if(firstCounts){
+  const button=byId('second');
+  button.hidden=false;
+  let both=true;
+  button.onclick=()=>{
+   both=!both;
+   button.setAttribute('aria-pressed',String(both));
+   vertexCount=both?pos.length/3:firstCounts[0];
+   indexCount=both?idx.length:3*firstCounts[1];
+   counts();draw();
+  };
+ }
  const lo=[Infinity,Infinity,Infinity],hi=lo.map(x=>-x);
  for(let i=0;i<pos.length;i++){const j=i%3;lo[j]=Math.min(lo[j],pos[i]);hi[j]=Math.max(hi[j],pos[i])}
  const size=Math.max(...hi.map((v,i)=>v-lo[i]));
@@ -136,8 +154,8 @@ function start(){
   gl.uniform1f(uni('diameter'),Math.max(2,d/480));
   gl.uniform1i(uni('useRgb'),useRgb?1:0);
   if(inside)gl.enable(gl.CULL_FACE);else gl.disable(gl.CULL_FACE);
-  if(dots)gl.drawArrays(gl.POINTS,0,pos.length/3);
-  else gl.drawElements(gl.TRIANGLES,idx.length,gl.UNSIGNED_INT,0);
+  if(dots)gl.drawArrays(gl.POINTS,0,vertexCount);
+  else gl.drawElements(gl.TRIANGLES,indexCount,gl.UNSIGNED_INT,0);
  }
  }
  function software(){
@@ -167,14 +185,14 @@ function start(){
     pixels[offset+1]=value*(145+112*t);pixels[offset+2]=value*221;pixels[offset+3]=255;
    }
    if(dots){
-    for(let i=0;i<pos.length;i+=3){
+    for(let i=0;i<3*vertexCount;i+=3){
      const x=Math.round(xyz[i]),y=Math.round(xyz[i+1]);
      if(x>=0&&x<w-1&&y>=0&&y<h-1){
       for(let dy=0;dy<=1;dy++)for(let dx=0;dx<=1;dx++)
        paint(x+dx,y+dy,xyz[i+2],light[i/3],.5+pos[i+1],i,i,i,1,0,0);
      }
     }
-   } else for(let i=0;i<idx.length;i+=3){
+   } else for(let i=0;i<indexCount;i+=3){
     const A=3*idx[i],B=3*idx[i+1],C=3*idx[i+2];
     const x0=xyz[A],y0=xyz[A+1],x1=xyz[B],y1=xyz[B+1],x2=xyz[C],y2=xyz[C+1];
     const det=(y1-y2)*(x0-x2)+(x2-x1)*(y0-y2);
@@ -193,7 +211,11 @@ function start(){
   }
  }
  const draw=gl?gpu():software();
- function reset(){yaw=room ? .48 : .19;pitch=room ? .64 : -.08;zoom=room ? 1.65 : 1.86;draw()}
+ function reset(){
+  yaw=room ? .48 : .19;pitch=room ? .64 : -.08;zoom=room ? 1.65 : 1.86;
+  if(firstCounts){yaw=.03;pitch=.03;zoom=2.12}
+  draw()
+ }
  function mode(value){dots=value;byId('solid').setAttribute('aria-pressed',!value);byId('points').setAttribute('aria-pressed',value);draw()}
  byId('points').onclick=()=>mode(true);byId('solid').onclick=()=>mode(false);byId('reset').onclick=reset;
  canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=e};

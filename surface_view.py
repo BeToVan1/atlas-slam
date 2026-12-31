@@ -109,7 +109,20 @@ def export(source, output, *, room=False, simulated=False, scan=None, pivot=Fals
         raise ValueError("Provide both --rgb and --reference")
     if rgb is not None and (room or scan or additional):
         raise ValueError("Registered color requires a single camera-local surface")
+    mesh = read_obj(source)
+    colors = registered_colors(mesh[0], rgb, reference) if rgb is not None else None
+    write_viewer(mesh, output, colors=colors, room=room, simulated=simulated,
+                 scan=scan, pivot=pivot, additional=additional)
+
+
+def write_viewer(mesh, output, *, colors=None, first_counts=None, room=False, simulated=False,
+                 scan=None, pivot=False, additional=None):
+    if output.suffix.lower() != ".html":
+        raise ValueError("Use an .html destination")
     page = Path(__file__).with_name("surface_template.html").read_text(encoding="utf-8")
+    if first_counts:
+        page = page.replace("Surface inspector", "Paired surface preview")
+    page = page.replace("@FIRST_COUNTS@", json.dumps(first_counts))
     page = page.replace("@ROOM@", "true" if room else "false")
     path = camera_path(scan, pivot, additional) if scan else None
     page = page.replace("@PATH@", json.dumps(path, allow_nan=False, separators=(",", ":")))
@@ -118,12 +131,12 @@ def export(source, output, *, room=False, simulated=False, scan=None, pivot=Fals
     if room:
         label = "SIMULATED ROOM" if simulated else "ROOM SCAN"
         page = page.replace("Surface inspector", "Room inspector").replace("FIXED VIEWPOINT", label)
-    mesh = read_obj(source)
-    colors = b""
-    if rgb is not None:
-        colors = registered_colors(mesh[0], rgb, reference).tobytes()
-        page = page.replace("FIXED VIEWPOINT", "REGISTERED RGB-D")
-    page = page.replace("@RGB@", base64.b64encode(colors).decode("ascii"))
+    if colors is not None:
+        if colors.dtype != np.uint8 or colors.shape != mesh[0].shape:
+            raise ValueError("Expected one RGB triplet per vertex")
+        page = page.replace("FIXED VIEWPOINT", "TWO VIEWS" if first_counts else "REGISTERED RGB-D")
+    payload = b"" if colors is None else colors.tobytes()
+    page = page.replace("@RGB@", base64.b64encode(payload).decode("ascii"))
     for key, data in zip(("VERTICES", "NORMALS", "TRIANGLES"), mesh):
         page = page.replace("@" + key + "@", base64.b64encode(data.tobytes()).decode("ascii"))
     with output.open("x", encoding="utf-8") as out:
