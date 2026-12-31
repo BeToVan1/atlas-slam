@@ -10,7 +10,7 @@ from room_scan import BIN
 from surface_view import read_obj, write_viewer
 
 
-def reconstruct(folder, output, *, fine=False, depth_fill=None):
+def reconstruct(folder, output, *, fine=False, depth_fill=None, photo_detail=False):
     """Refine poses from measured frames before optionally estimating missing depths."""
     if not (folder / "depth.room").is_file() or not (folder / "frames.csv").is_file():
         raise ValueError("Choose an ATLAS RGB-D keyframe folder with depth.room and frames.csv")
@@ -37,7 +37,15 @@ def reconstruct(folder, output, *, fine=False, depth_fill=None):
         command.append("--fine")
     subprocess.run(command, check=True, env=env)
     mesh, colors = read_obj(obj, with_colors=True)
-    write_viewer(mesh, viewer, colors=colors, room=True, scan=scan)
+    texture = None
+    if photo_detail:
+        try:
+            from room_texture import texture_mesh
+        except ImportError as error:
+            raise ValueError("Photo detail requires opencv-python and scipy") from error
+        mesh, colors, uv, atlas = texture_mesh(mesh, colors, scan, folder)
+        texture = uv, atlas
+    write_viewer(mesh, viewer, colors=colors, room=True, scan=scan, texture=texture)
     return viewer
 
 
@@ -48,10 +56,13 @@ if __name__ == "__main__":
     parser.add_argument("--depth-fill", choices=("careful", "wide"),
                         help="Estimate nearby missing depths before fusion (requires SciPy and OpenCV)")
     parser.add_argument("--no-open", action="store_true", help="Save without launching the viewer")
+    parser.add_argument("--photo-detail", action="store_true",
+                        help="Embed visible photo patches in the viewer (requires SciPy and OpenCV)")
     args = parser.parse_args()
     output = args.folder / datetime.now().strftime("model_%Y%m%d_%H%M%S_%f")
     try:
-        page = reconstruct(args.folder, output, fine=args.fine, depth_fill=args.depth_fill).resolve()
+        page = reconstruct(args.folder, output, fine=args.fine, depth_fill=args.depth_fill,
+                           photo_detail=args.photo_detail).resolve()
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Could not reconstruct the scan. {error}\n")
     print("Viewer", page)

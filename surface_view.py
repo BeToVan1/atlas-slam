@@ -125,7 +125,7 @@ def export(source, output, *, room=False, simulated=False, scan=None, pivot=Fals
 
 
 def write_viewer(mesh, output, *, colors=None, first_counts=None, view_count=2, room=False, simulated=False,
-                 scan=None, pivot=False, additional=None):
+                 scan=None, pivot=False, additional=None, texture=None):
     if output.suffix.lower() != ".html":
         raise ValueError("Use an .html destination")
     page = Path(__file__).with_name("surface_template.html").read_text(encoding="utf-8")
@@ -149,6 +149,20 @@ def write_viewer(mesh, output, *, colors=None, first_counts=None, view_count=2, 
         page = page.replace("FIXED VIEWPOINT", label if first_counts else "REGISTERED RGB-D")
     payload = b"" if colors is None else colors.tobytes()
     page = page.replace("@RGB@", base64.b64encode(payload).decode("ascii"))
+    texture_data = None
+    if texture is not None:
+        uv, atlas = texture
+        if colors is None or uv.shape != (len(mesh[0]), 2) or uv.dtype != "<u2":
+            raise ValueError("Texture needs vertex colors and one uint16 UV pair per vertex")
+        if atlas.ndim != 3 or atlas.shape[2] != 3 or atlas.dtype != np.uint8:
+            raise ValueError("Expected an RGB texture atlas")
+        height, width = atlas.shape[:2]
+        if not (0 < width <= 4096 and 0 < height <= 4096) or np.any(uv / 16 > [width-1, height-1]):
+            raise ValueError("Invalid texture dimensions or UV coordinates")
+        texture_data = dict(width=width, height=height,
+                            uv=base64.b64encode(uv.tobytes()).decode("ascii"),
+                            pixels=base64.b64encode(atlas.tobytes()).decode("ascii"))
+    page = page.replace("@TEXTURE@", json.dumps(texture_data))
     for key, data in zip(("VERTICES", "NORMALS", "TRIANGLES"), mesh):
         page = page.replace("@" + key + "@", base64.b64encode(data.tobytes()).decode("ascii"))
     with output.open("x", encoding="utf-8") as out:

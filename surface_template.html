@@ -25,6 +25,7 @@ footer{border-top:1px solid #213748;font-size:13px;justify-content:space-between
 <body><header><strong>ATLAS</strong><h1>Surface inspector</h1>
 <nav><button id="camera" hidden aria-pressed="false">Camera view</button><button aria-pressed="true" id="solid">Surface</button><button aria-pressed="false" id="points">Points</button>
 <button id="rgb" hidden aria-pressed="true">Camera color</button>
+<button id="detail" hidden aria-pressed="true">Photo detail</button>
 <button id="second" hidden aria-pressed="true">Second view</button>
 <button id="inside" hidden aria-pressed="true">Cutaway</button><button id="reset">Reset view</button></nav></header>
 <main><canvas aria-label="Interactive 3D depth mesh" tabindex="0"></canvas>
@@ -43,9 +44,36 @@ const canvas=document.querySelector('canvas');
 function start(){
  const gl=canvas.getContext('webgl2',{antialias:true,alpha:true});
 
- const decode=(str,T)=>new T(Uint8Array.from(atob(str),c=>c.charCodeAt(0)).buffer);
+ const decode=(str,T)=>{
+  const raw=atob(str), bytes=new Uint8Array(raw.length);
+  for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+  return new T(bytes.buffer);
+ };
  const pos=decode('@VERTICES@',Float32Array),norm=decode('@NORMALS@',Float32Array),idx=decode('@TRIANGLES@',Uint32Array);
  const rgb=decode('@RGB@',Uint8Array);
+ const texture=@TEXTURE@;
+ if(texture){
+  texture.enabled=true;
+  texture.uv=decode(texture.uv,Uint16Array);
+  texture.pixels=decode(texture.pixels,Uint8Array);
+  // Same bilinear photo sampling for the recorded views and CPU orbit renderer.
+  texture.sample=(dst,offset,a,b,c,u,v,r)=>{
+   const {uv,pixels,width}=texture;
+   a*=2;b*=2;c*=2;
+   if(!texture.enabled||!uv[a])return false;
+   const x=(u*uv[a]+v*uv[b]+r*uv[c])/16;
+   const y=(u*uv[a+1]+v*uv[b+1]+r*uv[c+1])/16;
+   const i=Math.floor(x),j=Math.floor(y),dx=x-i,dy=y-j;
+   const top=3*(j*width+i),bottom=top+3*width;
+   for(let k=0;k<3;k++){
+    const first=(1-dx)*pixels[top+k]+dx*pixels[top+3+k];
+    const last=(1-dx)*pixels[bottom+k]+dx*pixels[bottom+3+k];
+    dst[offset+k]=(1-dy)*first+dy*last;
+   }
+   return true;
+  };
+  byId('detail').hidden=false;
+ }
  let useRgb=rgb.length>0;
  const path=@PATH@;
  const world=path ? pos.slice() : null;
@@ -79,7 +107,8 @@ function start(){
   button.hidden=false;
   const update=()=>{
    button.setAttribute('aria-pressed',String(useRgb));
-   legend.textContent=useRgb?'Recorded camera color':'Color indicates height';
+   legend.textContent=useRgb?(texture?.enabled&&!dots?'Photo texture':'Fused camera color'):'Color indicates height';
+   if(texture)byId('detail').disabled=!useRgb||dots;
   };
   update();
   button.onclick=()=>{useRgb=!useRgb;update();draw()};
@@ -102,6 +131,8 @@ function start(){
  layout(location=0) in vec3 p;
  layout(location=1) in vec3 normal;
  layout(location=2) in vec3 rgb;
+ layout(location=3) in vec2 uv;
+ out vec2 photo;
  uniform vec2 angles,scale;
  uniform float diameter;
  out vec3 n;
@@ -115,17 +146,26 @@ function start(){
   gl_PointSize=diameter;
   n=rot*normal;
   captured=rgb;
+  photo=uv/16.;
   height=p.y+.5;
  }`);
  shader(gl.FRAGMENT_SHADER,`#version 300 es
  precision highp float;
  in vec3 n;
  in vec3 captured;
+ in vec2 photo;
+ uniform sampler2D atlas;
+ uniform bool useDetail;
  uniform bool useRgb;
  in float height;
  out vec4 color;
  void main(){
-  if(useRgb){color=vec4(captured,1.);return;}
+  if(useRgb){
+   if(useDetail && photo.x>0.){
+    color=texture(atlas,(photo+.5)/vec2(textureSize(atlas,0)));
+   }else color=vec4(captured,1.);
+   return;
+  }
   vec3 N=normalize(n);
   if(N.z<0.) N=-N;
   vec3 base=mix(vec3(.23,.56,.93),vec3(.22,.9,.81),smoothstep(.04,.62,height));
@@ -144,6 +184,15 @@ function start(){
   gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,rgb,gl.STATIC_DRAW);
   gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,3,gl.UNSIGNED_BYTE,true,0,0);
  }
+ if(texture){
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,texture.uv,gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(3);gl.vertexAttribPointer(3,2,gl.UNSIGNED_SHORT,false,0,0);
+  gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB8,texture.width,texture.height,0,gl.RGB,gl.UNSIGNED_BYTE,texture.pixels);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+ }
  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,idx,gl.STATIC_DRAW);
  gl.enable(gl.DEPTH_TEST);gl.clearColor(0,0,0,0);
  const uni=name=>gl.getUniformLocation(program,name);
@@ -153,6 +202,7 @@ function start(){
   gl.uniform2f(uni('angles'),yaw,pitch); gl.uniform2f(uni('scale'),d/w,d/h);
   gl.uniform1f(uni('diameter'),Math.max(2,d/480));
   gl.uniform1i(uni('useRgb'),useRgb?1:0);
+  gl.uniform1i(uni('useDetail'),texture?.enabled&&!dots?1:0);
   if(inside)gl.enable(gl.CULL_FACE);else gl.disable(gl.CULL_FACE);
   if(dots)gl.drawArrays(gl.POINTS,0,vertexCount);
   else gl.drawElements(gl.TRIANGLES,indexCount,gl.UNSIGNED_INT,0);
@@ -177,7 +227,9 @@ function start(){
     zbuf[slot]=z;
     const offset=slot*4;
     if(useRgb){
-     for(let j=0;j<3;j++)pixels[offset+j]=u*rgb[A+j]+v*rgb[B+j]+r*rgb[C+j];
+     if(dots||!texture?.sample(pixels,offset,A/3,B/3,C/3,u,v,r)){
+      for(let j=0;j<3;j++)pixels[offset+j]=u*rgb[A+j]+v*rgb[B+j]+r*rgb[C+j];
+     }
      pixels[offset+3]=255;
      return;
     }
@@ -216,7 +268,16 @@ function start(){
   if(firstCounts){yaw=.03;pitch=.03;zoom=2.12}
   draw()
  }
- function mode(value){dots=value;byId('solid').setAttribute('aria-pressed',!value);byId('points').setAttribute('aria-pressed',value);draw()}
+ function mode(value){
+  dots=value;
+  byId('solid').setAttribute('aria-pressed',!value);byId('points').setAttribute('aria-pressed',value);
+  if(texture){
+   byId('detail').disabled=!useRgb||dots;
+   byId('detail').setAttribute('aria-pressed',String(texture.enabled));
+   byId('legend').textContent=!useRgb?'Color indicates height':texture.enabled&&!dots?'Photo texture':'Fused camera color';
+  }
+  draw();
+ }
  byId('points').onclick=()=>mode(true);byId('solid').onclick=()=>mode(false);byId('reset').onclick=reset;
  canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=e};
  canvas.onlostpointercapture=()=>drag=null;
@@ -225,7 +286,12 @@ function start(){
  canvas.onkeydown=e=>{if(!e.key.startsWith('Arrow'))return;e.preventDefault();
  yaw+=.1*((e.key==='ArrowRight')-(e.key==='ArrowLeft'));pitch+=.1*((e.key==='ArrowDown')-(e.key==='ArrowUp'));draw()};
  reset();
- if(path) setupCamera(path,world,norm,idx,mode,rgb);
+ if(texture)byId('detail').onclick=()=>{
+  texture.enabled=canvas.hidden&&byId('relief').getAttribute('aria-pressed')==='true'||!texture.enabled;
+  if(canvas.hidden)texture.refresh();
+  else mode(dots);
+ };
+ if(path) setupCamera(path,world,norm,idx,mode,rgb,texture);
  new ResizeObserver(()=>{const r=Math.min(2,devicePixelRatio);canvas.width=canvas.clientWidth*r;canvas.height=canvas.clientHeight*r;draw()}).observe(canvas);
 }
 try{start()}catch(e){byId('err').textContent=e.message}

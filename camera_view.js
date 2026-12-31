@@ -28,7 +28,7 @@ function reliefLight(depth, w, h, x, y, samples) {
 
 // Project the saved triangles from a recorded pose. The viewer contains no
 // depth frames, so any holes in the mesh remain visible along the path.
-function setupCamera(path, world, normals, faces, orbitMode, rgb) {
+function setupCamera(path, world, normals, faces, orbitMode, rgb, texture=null) {
   const view = byId('perspective'), slider = byId('position');
   const ctx = view.getContext('2d');
   const w = view.width = path.width, h = view.height = path.height;
@@ -88,7 +88,7 @@ function setupCamera(path, world, normals, faces, orbitMode, rgb) {
         if (inv<=depth[slot]) continue;
         depth[slot]=inv;
         brightness[slot]=(A*light[a/3]+B*light[b/3]+C*light[c/3])/inv;
-        if (color) {
+        if (color && !texture?.sample(color,3*slot,faces[i],faces[i+1],faces[i+2],A/inv,B/inv,C/inv)) {
           // Use the same perspective-correct weights as the visible triangle.
           for (let channel=0; channel<3; ++channel)
             color[3*slot+channel]=(A*rgb[a+channel]+B*rgb[b+channel]+C*rgb[c+channel])/inv;
@@ -122,7 +122,9 @@ function setupCamera(path, world, normals, faces, orbitMode, rgb) {
       }
       image.data[k+3]=255;
     }
+    if (texture) byId('detail').setAttribute('aria-pressed',String(texture.enabled&&!useRelief));
     legend.textContent=useRelief ? 'Relief shading · Dark gaps indicate missing surfaces' :
+        texture?.enabled ? 'Photo texture · Gaps indicate missing surfaces' :
         color ? 'Fused camera color · Gaps indicate missing surfaces' : 'Near · mint     /     Far · blue';
     ctx.putImageData(image,0,0);
   }
@@ -138,11 +140,17 @@ function setupCamera(path, world, normals, faces, orbitMode, rgb) {
     legend.textContent=color && byId('rgb').getAttribute('aria-pressed')==='false'
         ? 'Color indicates height' : orbitLegend;
     if (camera) {
+      if (texture) byId('detail').disabled=false;
       for (const id of ['solid','points']) byId(id).setAttribute('aria-pressed','false');
       renderPose();
     } else orbitMode(points);
   }
 
+  if (texture) texture.refresh=()=>{
+    useRelief=false;
+    relief.setAttribute('aria-pressed','false');
+    renderPose();
+  };
   button.hidden=false;
   relief.onclick=()=>{
     useRelief=!useRelief;
