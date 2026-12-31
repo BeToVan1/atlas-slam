@@ -63,5 +63,33 @@ int main() {
         depth.read(reinterpret_cast<char*>(row), sizeof(row));
         if (!depth || sequence != 45 || row[3] != .15) return 13;
     }
+    {
+        // A textured surface 2 m away, with a simulated 16 cm tracker drift.
+        cv::Mat photo(240, 320, CV_8UC3);
+        cv::RNG random(712);
+        random.fill(photo, cv::RNG::UNIFORM, 0, 256);
+        RgbdFrame view{{1, 320, 240, {300, 300, 160, 120},
+                        std::vector<double>(photo.total(), 2.)}, photo, 0, 0};
+        KeyframeScan scan(folder / "drift");
+        scan.consider(view, {origin, 1, 0}, 1);
+        const auto drift = cameraPose({.16, 0, 0}, 0, 0, 0);
+        scan.consider(view, {drift, 1, 0}, 1);
+        if (scan.count() != 1) return 14;
+
+        // Moving right by 20 cm shifts the picture left by 30 pixels.
+        cv::Mat shifted;
+        cv::warpAffine(photo, shifted, cv::Matx23d(1, 0, -30, 0, 1, 0), photo.size());
+        view.bgr = shifted;
+        if (smallVisualMotion(view, photo)) return 15;
+        scan.consider(view, {cameraPose({.36, 0, 0}, 0, 0, 0), 1, 0}, 1);
+        if (scan.count() != 2) return 16;
+        std::ifstream room(folder / "drift" / "depth.room", std::ios::binary);
+        room.seekg(44 + 104 + photo.total() * 2 + 8 + 3 * sizeof(double));
+        double x = 0;
+        room.read(reinterpret_cast<char*>(&x), sizeof(x));
+        if (!room || std::abs(x - .20) > .001) return 17;
+        view.bgr = cv::Mat::zeros(photo.size(), photo.type());
+        if (smallVisualMotion(view, photo)) return 18;
+    }
     std::filesystem::remove_all(folder);
 }

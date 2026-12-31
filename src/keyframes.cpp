@@ -23,6 +23,8 @@ bool preview(const cv::Mat& image, const atlas::Estimate& result, double coverag
         text(14, panel.rows-15, "Waiting  /  Include a corner or more objects", amber);
     else if (result.state == TrackingState::Assisted || !result.accepted())
         text(14, panel.rows-15, "Paused  /  Return to the last view", amber);
+    else if (count == 1)
+        text(14, panel.rows-15, "First view saved  /  Start rotating slowly now", mint);
     else
         text(14, panel.rows-15, "Tracking  /  Move slowly     15 cm or 10 deg", mint);
     text(512, panel.rows-15, "Esc  Finish", white);
@@ -36,7 +38,7 @@ int main(int argc, char** argv) try {
     if (argc != 2) throw std::invalid_argument("Usage: atlas_keyframes NEW_DIRECTORY");
     const std::filesystem::path folder(argv[1]);
     if (std::filesystem::exists(folder)) throw std::runtime_error("Choose a new recording directory.");
-    std::cout << "Support the camera and hold still until the first view is saved." << std::endl;
+    std::cout << "Hold still for calibration. Wait for the signal to rotate." << std::endl;
     auto camera = openRgbdCamera(true);
     atlas::KeyframeScan scan(folder);
     atlas::LiveRotation rotation;
@@ -47,7 +49,10 @@ int main(int argc, char** argv) try {
         const double coverage = atlas::limitRoomDepth(pair.depth);
         const auto turn = rotation.next(pair.depth.gyro.get());
         const auto result = tracker.updateWithRotation(pair.depth, turn);
+        const int before = scan.count();
         scan.consider(pair, result, coverage);
+        if (before == 0 && scan.count() == 1)
+            std::cout << "First view saved. Start rotating slowly now. Press Esc to finish." << std::endl;
         if (result.state == atlas::TrackingState::RestartRequired) {
             std::cerr << "Tracking lost (" << result.rejection << "). Start a new scan.\n";
             break;
