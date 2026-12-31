@@ -20,7 +20,7 @@ def main():
     else:
         recorder = "atlas_keyframes.exe" if args.keyframes_only else "atlas_track.exe"
         binaries = (recorder, "Open3D.dll", "tbb12.dll")
-        launchers = ("Keyframes.cmd",) if args.keyframes_only else ("Record.cmd", "Pivot.cmd")
+        launchers = ("Keyframes.cmd", "Chair.cmd") if args.keyframes_only else ("Record.cmd", "Pivot.cmd")
     files = [args.release / name for name in (
         *binaries, "depthai-core.dll", "dynamic_calibration.dll", "libusb-1.0.dll",
     )]
@@ -36,7 +36,7 @@ def main():
     for path in files:
         if not path.is_file():
             parser.error(f"Missing dependency {path}")
-    with ZipFile(args.output, "x", ZIP_DEFLATED, compresslevel=3) as bundle:
+    with ZipFile(args.output, "x", ZIP_DEFLATED, compresslevel=9 if args.keyframes_only else 3) as bundle:
         for name in launchers:
             launcher = Path(__file__).with_name(name).read_text(encoding="ascii")
             bundle.writestr("ATLAS/" + name, launcher.replace("\n", "\r\n"))

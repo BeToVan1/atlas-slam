@@ -91,5 +91,36 @@ int main() {
         view.bgr = cv::Mat::zeros(photo.size(), photo.type());
         if (smallVisualMotion(view, photo)) return 18;
     }
+    {
+        ChairSweep sweep;
+        KeyframeScan scan(folder / "chair", ScanMode::LeftChair);
+        RgbdFrame view{{0, 40, 20, {30, 30, 20, 10}, std::vector<double>(800)},
+                       cv::Mat::zeros(20, 40, CV_8UC3), 0, 0};
+        const Eigen::Quaterniond step(Eigen::AngleAxisd(std::acos(-1.) / 180.,
+                                                       Eigen::Vector3d::UnitY()));
+        if (sweep.update(view.depth, step, 0).accepted()) return 19;
+        for (int i = 0; i <= 370; ++i) {
+            view.depth.sequence++;
+            // 15% at the start, then no depth and finally a few weak views.
+            const int pixels = i < 6 || i >= 20 ? 120 : (i < 16 ? 0 : 119);
+            std::fill_n(view.depth.meters.begin(), pixels, 2.);
+            std::fill(view.depth.meters.begin() + pixels, view.depth.meters.end(), 0.);
+            const auto fraction = limitRoomDepth(view.depth);
+            const auto result = sweep.update(view.depth, step, fraction);
+            if (sweep.degrees() != i || result.state == TrackingState::RestartRequired) return 20;
+            scan.consider(view, result, fraction);
+            if (i < 20 && scan.count() != 1) return 21;
+            if (i == 20 && scan.count() != 2) return 22;
+            const Eigen::Vector3d position = result.pose.translation();
+            if (i == 90 && !position.isApprox(Eigen::Vector3d(.30, 0, .30))) return 23;
+            if (i == 180 && !position.isApprox(Eigen::Vector3d(.60, 0, 0))) return 24;
+            if (i == 360 && position.norm() > 1e-10) return 25;
+        }
+        if (scan.count() != 37) return 26;
+        sweep.update(view.depth, step.inverse(), .15);
+        if (sweep.degrees() != 369) return 27;
+        const auto broken = sweep.update(view.depth, std::nullopt, .15);
+        if (broken.state != TrackingState::RestartRequired || broken.rejection != "gyro_gap") return 28;
+    }
     std::filesystem::remove_all(folder);
 }
