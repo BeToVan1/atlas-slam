@@ -15,11 +15,12 @@ BIN = ROOT / "build/live/Release"
 
 
 def build_surface(folder, mesh, *, adaptive_edges, adaptive_consensus, adaptive_neighbors,
-                  fill_small_gaps=False):
+                  fill_small_gaps=False, crop=None):
     with Image.open(folder / "color.png") as image:
         width, height = image.size
-    command = [BIN / "atlas_surface.exe", folder / "depth.atlas", mesh, "0", "0",
-               str(width), str(height), "0.45", "3.5"]
+    bounds = crop if crop is not None else (0, 0, width, height)
+    command = [BIN / "atlas_surface.exe", folder / "depth.atlas", mesh,
+               *map(str, bounds), "0.45", "3.5"]
     if adaptive_edges:
         command.append("--adaptive-edges")
     if adaptive_consensus:

@@ -115,13 +115,15 @@ def export(source, output, *, room=False, simulated=False, scan=None, pivot=Fals
                  scan=scan, pivot=pivot, additional=additional)
 
 
-def write_viewer(mesh, output, *, colors=None, first_counts=None, room=False, simulated=False,
+def write_viewer(mesh, output, *, colors=None, first_counts=None, view_count=2, room=False, simulated=False,
                  scan=None, pivot=False, additional=None):
     if output.suffix.lower() != ".html":
         raise ValueError("Use an .html destination")
     page = Path(__file__).with_name("surface_template.html").read_text(encoding="utf-8")
     if first_counts:
-        page = page.replace("Surface inspector", "Paired surface preview")
+        page = page.replace("Surface inspector", "Multi-view preview")
+        if view_count == 3:
+            page = page.replace("Second view", "Third view")
     page = page.replace("@FIRST_COUNTS@", json.dumps(first_counts))
     page = page.replace("@ROOM@", "true" if room else "false")
     path = camera_path(scan, pivot, additional) if scan else None
@@ -134,7 +136,8 @@ def write_viewer(mesh, output, *, colors=None, first_counts=None, room=False, si
     if colors is not None:
         if colors.dtype != np.uint8 or colors.shape != mesh[0].shape:
             raise ValueError("Expected one RGB triplet per vertex")
-        page = page.replace("FIXED VIEWPOINT", "TWO VIEWS" if first_counts else "REGISTERED RGB-D")
+        label = "THREE VIEWS" if view_count == 3 else "TWO VIEWS"
+        page = page.replace("FIXED VIEWPOINT", label if first_counts else "REGISTERED RGB-D")
     payload = b"" if colors is None else colors.tobytes()
     page = page.replace("@RGB@", base64.b64encode(payload).decode("ascii"))
     for key, data in zip(("VERTICES", "NORMALS", "TRIANGLES"), mesh):
