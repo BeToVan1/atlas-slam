@@ -9,7 +9,7 @@
 namespace atlas {
 // Compare a proposed save directly to the last saved photo, independent of
 // accumulated gyro and ICP motion. RoomScan requires identical intrinsics.
-inline std::optional<Pose3D> smallVisualMotion(const RgbdFrame& current, const cv::Mat& saved) {
+inline std::optional<Pose3D> visualMotion(const RgbdFrame& current, const cv::Mat& saved) {
     const auto& depth = current.depth;
     constexpr int minimum = 30;
     if (saved.empty() || saved.size() != current.bgr.size() ||
@@ -58,15 +58,22 @@ inline std::optional<Pose3D> smallVisualMotion(const RgbdFrame& current, const c
     const auto area = cv::boundingRect(support);
     if (area.width < .3 * saved.cols || area.height < .3 * saved.rows) return std::nullopt;
 
-    // Only override a save when the visual evidence is well below both thresholds.
     const double angle = cv::norm(r);
-    if (!(cv::norm(t) < .05 && angle < 5 * CV_PI / 180.)) return std::nullopt;
+    if (!std::isfinite(angle) || !std::isfinite(cv::norm(t))) return std::nullopt;
     Pose3D change = Pose3D::Identity();
     // OpenCV Y points down, ATLAS Y points up. Reflect the translation and
     // convert the axis of rotation (an axial vector) by negating X and Z.
     change.translation() = Eigen::Vector3d(t[0], -t[1], t[2]);
     if (angle > 0)
         change.linear() = Eigen::AngleAxisd(angle, Eigen::Vector3d(-r[0], r[1], -r[2]) / angle).toRotationMatrix();
+    return change;
+}
+
+// Only override a live save when the evidence is well below both thresholds.
+inline std::optional<Pose3D> smallVisualMotion(const RgbdFrame& current, const cv::Mat& saved) {
+    const auto change = visualMotion(current, saved);
+    if (!change || change->translation().norm() >= .05 ||
+        Eigen::AngleAxisd(change->linear()).angle() >= 5 * CV_PI / 180.) return std::nullopt;
     return change;
 }
 }
