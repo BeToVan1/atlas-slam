@@ -1,7 +1,7 @@
 #include "oak_camera.hpp"
 #include <depthai/depthai.hpp>
 #include "depth_warmup.hpp"
-#include "live_yaw.hpp"
+#include "oak_gyro.hpp"
 #include <iostream>
 #include <chrono>
 #include <cmath>
@@ -75,19 +75,8 @@ namespace {
 class OakCamera final : public Camera {
     const OakOptions options;
     std::unique_ptr<dai::Pipeline> pipeline;
-    std::shared_ptr<dai::MessageQueue> depth, gyro;
-    atlas::LiveYaw yaw;
-
-    void readGyro() {
-        bool timeout = false;
-        auto batch = gyro->get<dai::IMUData>(std::chrono::milliseconds(500), timeout);
-        if (timeout || !batch) throw std::runtime_error("No OAK gyro data received.");
-        for (const auto& packet : batch->packets) {
-            const auto& g = packet.gyroscope;
-            const double t = std::chrono::duration<double>(g.getTimestampDevice().time_since_epoch()).count();
-            yaw.push({g.sequence, t}, {g.x, g.y, g.z}, std::cerr);
-        }
-    }
+    std::shared_ptr<dai::MessageQueue> depth;
+    OakGyro imu;
 public:
     explicit OakCamera(OakOptions options) : options(options) {}
 
@@ -117,17 +106,7 @@ public:
         else
             log << "off\n";
         auto output = stereo->depth.createOutputQueue(1, false);
-        std::shared_ptr<dai::MessageQueue> imuOutput;
-        if (options.liveYaw) {
-            auto device = next->getDefaultDevice();
-            if (!device || device->getConnectedIMU().empty() || device->getConnectedIMU() == "NONE")
-                throw std::runtime_error("Live keyframe mapping requires an OAK gyro.");
-            auto imu = next->create<dai::node::IMU>();
-            imu->enableIMUSensor(dai::IMUSensor::GYROSCOPE_RAW, 100);
-            imu->setBatchReportThreshold(1);
-            imu->setMaxBatchReports(10);
-            imuOutput = imu->out.createOutputQueue(100, false);
-        }
+        if (options.liveYaw) imu.configure(*next);
         next->start();
         pipeline = std::move(next);
         depth = std::move(output);
@@ -142,16 +121,8 @@ public:
                       << (warmup.ready ? "Depth coverage ready."
                                        : "Low coverage. Continuing without stable coverage.")
                       << '\n';
-            if (imuOutput) {
-                gyro = std::move(imuOutput);
-                gyro->tryGetAll<dai::IMUData>();  // Discard the warm-up backlog.
-                log << "ATLAS_STATUS Keep the camera supported and still for 5 seconds (1/3).\n";
-                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-                while (!yaw.ready()) {
-                    if (std::chrono::steady_clock::now() >= deadline)
-                        throw std::runtime_error("OAK gyro calibration timed out.");
-                    readGyro();
-                }
+            if (options.liveYaw) {
+                imu.calibrate(log);
                 depth->tryGetAll<dai::ImgFrame>();
             }
         } catch (...) {
@@ -170,16 +141,7 @@ public:
         if (timeout || !image) throw std::runtime_error("No OAK depth frame received.");
         const auto received = Clock::now();
         auto frame = convertOakFrame(*image);
-        if (gyro) {
-            const double t = std::chrono::duration<double>(image->getTimestampDevice().time_since_epoch()).count();
-            while (!yaw.covers(t)) {
-                if (Clock::now() - received > std::chrono::seconds(1))
-                    throw std::runtime_error("OAK gyro and depth clocks are out of sync.");
-                readGyro();
-            }
-            frame.yawRadians = yaw.atDepth(t);
-            frame.gyro = std::make_shared<const atlas::GyroWindow>(yaw.snapshot());
-        }
+        if (options.liveYaw) imu.attach(frame, *image);
         if (options.stats) {
             options.stats->waitMs += Milliseconds(received - start).count();
             options.stats->conversionMs += Milliseconds(Clock::now() - received).count();
@@ -188,8 +150,7 @@ public:
     }
 
     void stop() noexcept override {
-        gyro.reset();
-        yaw = {};
+        imu = {};
         depth.reset();
         pipeline.reset();
     }

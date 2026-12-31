@@ -1,0 +1,63 @@
+#include "keyframe_scan.hpp"
+#include "rotation3d.hpp"
+#include <opencv2/highgui.hpp>
+#include <opencv2/imgproc.hpp>
+#include <iostream>
+
+namespace {
+bool preview(const cv::Mat& image, const atlas::Estimate& result, double coverage, int count) {
+    using atlas::TrackingState;
+    const char* title = "ATLAS  /  RGB-D keyframes";
+    cv::Mat panel;
+    cv::copyMakeBorder(image, panel, 42, 42, 0, 0, cv::BORDER_CONSTANT, {35, 23, 12});
+    auto text = [&](int x, int y, const std::string& value, cv::Scalar color) {
+        cv::putText(panel, value, {x,y}, cv::FONT_HERSHEY_SIMPLEX, .55, color, 1, cv::LINE_AA);
+    };
+    const cv::Scalar mint(207, 232, 107), white(245, 237, 225), amber(89, 183, 255);
+    text(14, 27, "ATLAS   /   RGB-D", mint);
+    text(216, 27, std::to_string(count) + " saved", white);
+    text(434, 27, std::to_string(int(100 * coverage)) + "% usable depth", white);
+    if (coverage < atlas::minimumKeyframeCoverage)
+        text(14, panel.rows-15, "Low depth  /  Aim at nearby textured furniture", amber);
+    else if (result.state == TrackingState::Waiting)
+        text(14, panel.rows-15, "Waiting  /  Include a corner or more objects", amber);
+    else if (result.state == TrackingState::Assisted || !result.accepted())
+        text(14, panel.rows-15, "Paused  /  Return to the last view", amber);
+    else
+        text(14, panel.rows-15, "Tracking  /  Move slowly     15 cm or 10 deg", mint);
+    text(512, panel.rows-15, "Esc  Finish", white);
+    cv::imshow(title, panel);
+    const int key = cv::waitKey(1);
+    return key != 27 && key != 'q' && cv::getWindowProperty(title, cv::WND_PROP_VISIBLE) >= 1;
+}
+}
+
+int main(int argc, char** argv) try {
+    if (argc != 2) throw std::invalid_argument("Usage: atlas_keyframes NEW_DIRECTORY");
+    const std::filesystem::path folder(argv[1]);
+    if (std::filesystem::exists(folder)) throw std::runtime_error("Choose a new recording directory.");
+    std::cout << "Support the camera and hold still until the first view is saved." << std::endl;
+    auto camera = openRgbdCamera(true);
+    atlas::KeyframeScan scan(folder);
+    atlas::LiveRotation rotation;
+    atlas::Tracker3D tracker(.04, atlas::YawMode::InitialGuess, atlas::ReferenceMode::Keyframe,
+                             atlas::minimumKeyframeCoverage);
+    while (!scan.full()) {
+        auto pair = camera->capture();
+        const double coverage = atlas::limitRoomDepth(pair.depth);
+        const auto turn = rotation.next(pair.depth.gyro.get());
+        const auto result = tracker.updateWithRotation(pair.depth, turn);
+        scan.consider(pair, result, coverage);
+        if (result.state == atlas::TrackingState::RestartRequired) {
+            std::cerr << "Tracking lost (" << result.rejection << "). Start a new scan.\n";
+            break;
+        }
+        if (!preview(pair.bgr, result, coverage, scan.count())) break;
+    }
+    if (scan.full()) std::cout << "Reached the 600-view limit.\n";
+    std::cout << "Saved " << scan.count() << " RGB-D keyframes in " << folder << '\n';
+    return scan.count() ? 0 : 1;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}
