@@ -125,7 +125,7 @@ def export(source, output, *, room=False, simulated=False, scan=None, pivot=Fals
 
 
 def write_viewer(mesh, output, *, colors=None, first_counts=None, view_count=2, room=False, simulated=False,
-                 scan=None, pivot=False, additional=None, texture=None):
+                 scan=None, pivot=False, additional=None, texture=None, scan_starts=None):
     if output.suffix.lower() != ".html":
         raise ValueError("Use an .html destination")
     page = Path(__file__).with_name("surface_template.html").read_text(encoding="utf-8")
@@ -136,6 +136,8 @@ def write_viewer(mesh, output, *, colors=None, first_counts=None, view_count=2, 
     page = page.replace("@FIRST_COUNTS@", json.dumps(first_counts))
     page = page.replace("@ROOM@", "true" if room else "false")
     path = camera_path(scan, pivot, additional) if scan else None
+    if scan_starts is not None:
+        path["starts"] = scan_starts
     page = page.replace("@PATH@", json.dumps(path, allow_nan=False, separators=(",", ":")))
     script = Path(__file__).with_name("camera_view.js").read_text(encoding="utf-8") if scan else ""
     page = page.replace("@CAMERA_VIEW@", script)

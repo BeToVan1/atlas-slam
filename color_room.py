@@ -1,4 +1,4 @@
-"""Reconstruct a recorded RGB-D keyframe folder and open the offline viewer."""
+"""Reconstruct one or more overlapping RGB-D keyframe folders and open the offline viewer."""
 import argparse
 from datetime import datetime
 import os
@@ -10,10 +10,15 @@ from room_scan import BIN
 from surface_view import read_obj, write_viewer
 
 
-def reconstruct(folder, output, *, fine=False, depth_fill=None, photo_detail=False, flat_patch=None):
+def reconstruct(folder, output, *, additional=(), fine=False, depth_fill=None, photo_detail=False,
+                flat_patch=None):
     """Refine poses from measured frames before optionally estimating missing depths."""
-    if not (folder / "depth.room").is_file() or not (folder / "frames.csv").is_file():
-        raise ValueError("Choose an ATLAS RGB-D keyframe folder with depth.room and frames.csv")
+    folders = [folder, *additional]
+    if len(set(f.resolve() for f in folders)) != len(folders):
+        raise ValueError("Select each recording only once")
+    for source in folders:
+        if not (source / "depth.room").is_file() or not (source / "frames.csv").is_file():
+            raise ValueError(f"Expected an ATLAS RGB-D folder with depth.room and frames.csv in {source}")
     refine, fuse = BIN / "atlas_refine.exe", BIN / "atlas_room.exe"
     if not refine.is_file() or not fuse.is_file():
         raise FileNotFoundError("Build atlas_refine and atlas_room in build/live, Release configuration")
@@ -22,7 +27,23 @@ def reconstruct(folder, output, *, fine=False, depth_fill=None, photo_detail=Fal
     obj = output / "model.obj"
     viewer = output / "viewer.html"
     env = dict(os.environ, OMP_NUM_THREADS="4")
-    subprocess.run([refine, folder, scan], check=True, env=env)
+    starts = None
+    if additional:
+        try:
+            from multi_scan import combine
+        except ImportError as error:
+            raise ValueError("Multi-scan alignment requires opencv-python") from error
+        # Separate recordings have independent origins and sequence numbers.
+        sources = output / "sources"
+        sources.mkdir()
+        paths = [sources / f"{i}.room" for i in range(len(folders))]
+        for source, path in zip(folders, paths):
+            print("Refining", source, flush=True)
+            subprocess.run([refine, source, path], check=True, env=env)
+        starts = combine(folders, paths, output)
+        folder = output  # Reindexed photos follow the new combined camera path.
+    else:
+        subprocess.run([refine, folder, scan], check=True, env=env)
     if depth_fill:
         try:
             from depth_completion import complete_scan
@@ -54,13 +75,16 @@ def reconstruct(folder, output, *, fine=False, depth_fill=None, photo_detail=Fal
             raise ValueError("Photo detail requires opencv-python and scipy") from error
         mesh, colors, uv, atlas = texture_mesh(mesh, colors, scan, folder)
         texture = uv, atlas
-    write_viewer(mesh, viewer, colors=colors, room=True, scan=scan, texture=texture)
+    write_viewer(mesh, viewer, colors=colors, room=True, scan=scan, texture=texture,
+                 scan_starts=starts)
     return viewer
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="Folder saved by atlas_keyframes")
+    parser.add_argument("additional", type=Path, nargs="*",
+                        help="Overlapping recordings to align into the first folder's coordinates")
     parser.add_argument("--fine", action="store_true", help="Use 1 cm voxels instead of 2 cm")
     parser.add_argument("--depth-fill", choices=("careful", "wide"),
                         help="Estimate nearby missing depths before fusion (requires SciPy and OpenCV)")
@@ -73,7 +97,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     output = args.folder / datetime.now().strftime("model_%Y%m%d_%H%M%S_%f")
     try:
-        page = reconstruct(args.folder, output, fine=args.fine, depth_fill=args.depth_fill,
+        page = reconstruct(args.folder, output, additional=args.additional,
+                           fine=args.fine, depth_fill=args.depth_fill,
                            photo_detail=args.photo_detail, flat_patch=args.flat_patch).resolve()
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Could not reconstruct the scan. {error}\n")

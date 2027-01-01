@@ -15,6 +15,34 @@ from surface_view import camera_path, read_obj
 REFINE = BIN / "atlas_refine.exe"
 
 
+def record_cylinder(folder, count, blank=False):
+    # View the inside of a textured cylinder of radius 2 m from its center.
+    w, h, f = 320, 200, 245
+    y, x = np.indices((h, w))
+    ray = (x - w/2) / f
+    depth = 2 / np.sqrt(1 + ray**2)
+    texture = np.random.default_rng(40).integers(256, size=(h, 1440), dtype=np.uint8)
+    if blank:
+        texture.fill(0)
+    v = (h/2 + (y - h/2) * depth/2).astype(np.float32)
+    with (folder / "depth.room").open("wb") as data, (folder / "frames.csv").open("w") as index:
+        data.write(struct.pack("<4sii4d", b"ATR1", w, h, f, f, w/2, h/2))
+        index.write("room_index,depth_sequence,depth_us,color_us,color_file\n")
+        for i in range(count):
+            # Simulate 5 degrees of accumulated yaw error per revolution.
+            true_yaw = np.deg2rad(10 * i)
+            tracked = true_yaw * 355/360
+            c, s = np.cos(tracked), np.sin(tracked)
+            data.write(struct.pack("<Q12d", i, c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0))
+            data.write(np.rint(depth * 1000).astype("<u2").tobytes())
+            u = (np.rad2deg(np.arctan(ray) + true_yaw) * 4).astype(np.float32)
+            photo = cv2.remap(texture, u, v, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
+            name = f"color_{i}.png"
+            if not cv2.imwrite(str(folder / name), photo):
+                raise OSError(name)
+            index.write(f"{i},{i},{i*100000},{i*100000},{name}\n")
+
+
 @unittest.skipUnless(REFINE.exists(), "Build atlas_refine in Release")
 class RefineTests(unittest.TestCase):
     def setUp(self):
@@ -25,38 +53,12 @@ class RefineTests(unittest.TestCase):
         self.index = self.folder / "frames.csv"
         self.output = self.folder / "refined.room"
 
-    def record(self, count, blank=False):
-        # View the inside of a textured cylinder of radius 2 m from its center.
-        w, h, f = 320, 200, 245
-        y, x = np.indices((h, w))
-        ray = (x - w/2) / f
-        depth = 2 / np.sqrt(1 + ray**2)
-        texture = np.random.default_rng(40).integers(256, size=(h, 1440), dtype=np.uint8)
-        if blank:
-            texture.fill(0)
-        v = (h/2 + (y - h/2) * depth/2).astype(np.float32)
-        with self.scan.open("wb") as data, self.index.open("w") as index:
-            data.write(struct.pack("<4sii4d", b"ATR1", w, h, f, f, w/2, h/2))
-            index.write("room_index,depth_sequence,depth_us,color_us,color_file\n")
-            for i in range(count):
-                # Simulate 5 degrees of accumulated yaw error per revolution.
-                true_yaw = np.deg2rad(10 * i)
-                tracked = true_yaw * 355/360
-                c, s = np.cos(tracked), np.sin(tracked)
-                data.write(struct.pack("<Q12d", i, c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0))
-                data.write(np.rint(depth * 1000).astype("<u2").tobytes())
-                u = (np.rad2deg(np.arctan(ray) + true_yaw) * 4).astype(np.float32)
-                photo = cv2.remap(texture, u, v, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
-                name = f"color_{i}.png"
-                self.assertTrue(cv2.imwrite(str(self.folder / name), photo))
-                index.write(f"{i},{i},{i*100000},{i*100000},{name}\n")
-
     def refine(self):
         return subprocess.run([REFINE, self.folder, self.output], capture_output=True,
                               text=True, timeout=90)
 
     def test_full_turn_corrects_intermediate_poses_and_preserves_measurements(self):
-        self.record(37)
+        record_cylinder(self.folder, 37)
         original = self.scan.read_bytes()
         result = self.refine()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -76,7 +78,7 @@ class RefineTests(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), corrected)
 
     def test_partial_turn_does_not_snap_back_to_start(self):
-        self.record(12)
+        record_cylinder(self.folder, 12)
         result = self.refine()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("First-to-last visual match absent", result.stdout)
@@ -84,7 +86,7 @@ class RefineTests(unittest.TestCase):
         self.assertAlmostEqual(np.rad2deg(np.arctan2(last[2], last[10])), 110, delta=2)
 
     def test_no_visual_support_or_inconsistent_index(self):
-        self.record(3, blank=True)
+        record_cylinder(self.folder, 3, blank=True)
         self.assertIn("No reliable visual matches", self.refine().stderr)
         self.index.write_text(self.index.read_text().replace("color_1", "color_2"))
         self.assertIn("does not match", self.refine().stderr)
@@ -92,7 +94,7 @@ class RefineTests(unittest.TestCase):
 
     @unittest.skipUnless((BIN / "atlas_room.exe").exists(), "Build atlas_room in Release")
     def test_colored_reconstruction_wraps_around_and_preserves_rgb_order(self):
-        self.record(37)
+        record_cylinder(self.folder, 37)
         for photo in self.folder.glob("color_*.png"):
             texture = cv2.imread(str(photo), cv2.IMREAD_GRAYSCALE)
             # Distinct red and blue values make reversed channels easy to detect.
