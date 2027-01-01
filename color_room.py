@@ -11,7 +11,7 @@ from surface_view import read_obj, write_viewer
 
 
 def reconstruct(folder, output, *, additional=(), fine=False, depth_fill=None, photo_detail=False,
-                flat_patch=None):
+                flat_patch=None, preserve_near=False):
     """Refine poses from measured frames before optionally estimating missing depths."""
     folders = [folder, *additional]
     if len(set(f.resolve() for f in folders)) != len(folders):
@@ -69,6 +69,8 @@ def reconstruct(folder, output, *, additional=(), fine=False, depth_fill=None, p
     command = [fuse, scan, obj, "--rgb", folder, "--min-depth-cm", "45"]
     if fine:
         command.append("--fine")
+    if preserve_near:
+        command.append("--preserve-near")
     subprocess.run(command, check=True, env=env)
     mesh, colors = read_obj(obj, with_colors=True)
     texture = None
@@ -90,6 +92,9 @@ if __name__ == "__main__":
     parser.add_argument("additional", type=Path, nargs="*",
                         help="Overlapping recordings to align into the first folder's coordinates")
     parser.add_argument("--fine", action="store_true", help="Use 1 cm voxels instead of 2 cm")
+    parser.add_argument("--preserve-near", action="store_true",
+                        help="Give distant readings less weight when clearing foreground surfaces. "
+                             "May also retain stray objects.")
     parser.add_argument("--depth-fill", choices=("careful", "wide", "planes"),
                         help="Estimate missing depths. Planes also smooths supported flat regions "
                              "on a separate copy (requires SciPy and OpenCV)")
@@ -104,7 +109,8 @@ if __name__ == "__main__":
     try:
         page = reconstruct(args.folder, output, additional=args.additional,
                            fine=args.fine, depth_fill=args.depth_fill,
-                           photo_detail=args.photo_detail, flat_patch=args.flat_patch).resolve()
+                           photo_detail=args.photo_detail, flat_patch=args.flat_patch,
+                           preserve_near=args.preserve_near).resolve()
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Could not reconstruct the scan. {error}\n")
     print("Viewer", page)

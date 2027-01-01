@@ -108,6 +108,31 @@ class RefineTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     @unittest.skipUnless((BIN / "atlas_room.exe").exists(), "Build atlas_room in Release")
+    def test_rgb_foreground_survives_conflicting_background(self):
+        # Two hits at the near plane and three beyond it in the same voxel block.
+        # Full-weight free space erases the near crossing. Reduced weight keeps it.
+        with self.scan.open("wb") as data, self.index.open("w") as index:
+            data.write(struct.pack("<4sii4d", b"ATR1", 96, 80, 90, 90, 48, 40))
+            index.write("room_index,depth_sequence,depth_us,color_us,color_file\n")
+            for i, depth in enumerate([740, 740, 880, 880, 880]):
+                data.write(struct.pack("<Q12d", i, *np.eye(4)[:3].ravel()))
+                data.write(np.full((80, 96), depth, "<u2").tobytes())
+                image = np.full((80, 96, 3), (19, 72, 231), np.uint8)
+                self.assertTrue(cv2.imwrite(str(self.folder / f"color_{i}.png"), image))
+                index.write(f"{i},{i},{i},{i},color_{i}.png\n")
+        for preserve in (False, True):
+            obj = self.folder / f"plane_{preserve}.obj"
+            cmd = [BIN / "atlas_room.exe", self.scan, obj, "--rgb", self.folder]
+            if preserve:
+                cmd.append("--preserve-near")
+            result = subprocess.run(cmd, capture_output=True, timeout=45)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            (xyz, _, _), colors = read_obj(obj, with_colors=True)
+            self.assertEqual(bool(np.any(-xyz[:, 2] < .8)), preserve)
+            self.assertTrue(np.any(np.abs(-xyz[:, 2] - .88) < .02))
+            self.assertTrue(np.all(np.abs(colors.astype(int) - [231, 72, 19]) <= 1))
+
+    @unittest.skipUnless((BIN / "atlas_room.exe").exists(), "Build atlas_room in Release")
     def test_colored_reconstruction_wraps_around_and_preserves_rgb_order(self):
         record_cylinder(self.folder, 37)
         for photo in self.folder.glob("color_*.png"):

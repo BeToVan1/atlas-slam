@@ -94,12 +94,15 @@ void filterDepth(const std::vector<std::uint16_t>& mm, o3::geometry::Image& dept
 // Give that free-space evidence a smaller vote, while still allowing repeated
 // observations to clear an old surface. This heuristic can retain false hits.
 void integrateForeground(fusion::UniformTSDFVolume& volume, const Eigen::Matrix4d& extrinsic,
-                         const Intrinsics& k, const o3::geometry::Image& image) {
+                         const Intrinsics& k, const o3::geometry::Image& image,
+                         const std::uint8_t* rgb = nullptr) {
     const float* depth = image.PointerAs<float>();
     const int w = image.width_, h = image.height_, n = volume.resolution_;
     const double size = volume.voxel_length_;
     const float truncation = static_cast<float>(volume.sdf_trunc_);
-    constexpr float freeSpaceWeight = .10f;
+    // Full-resolution color frames have less filtering than the depth-only
+    // consensus pass. Let repeated distant readings clear more stray hits.
+    const float freeSpaceWeight = rgb ? .20f : .10f;
 
     // Transform once, then step by one voxel along each camera-space axis.
     const Eigen::Vector3d start = volume.origin_ + Eigen::Vector3d::Constant(.5*size);
@@ -121,7 +124,8 @@ void integrateForeground(fusion::UniformTSDFVolume& volume, const Eigen::Matrix4
                 const float u = q.x()*invZ*fx + cx + .5f;
                 const float v = q.y()*invZ*fy + cy + .5f;
                 if (!(u >= 0 && u < w && v >= 0 && v < h)) continue;
-                const float measured = depth[int(v)*w+int(u)];
+                const int pixel = int(v)*w+int(u);
+                const float measured = depth[pixel];
                 if (!measured) continue;
 
                 // Convert forward depth error to distance along the viewing ray.
@@ -129,6 +133,11 @@ void integrateForeground(fusion::UniformTSDFVolume& volume, const Eigen::Matrix4
                 if (sdf <= -1.f) continue;  // Hidden behind the measured surface.
                 const float weight = sdf >= 1.f ? freeSpaceWeight : 1.f;
                 auto& cell = volume.voxels_[volume.IndexOf(x,y,z)];
+                if (rgb) {
+                    const auto* color = rgb + 3*pixel;
+                    const Eigen::Vector3d sample(color[0], color[1], color[2]);
+                    cell.color_ += (sample-cell.color_) * (weight/(cell.weight_+weight));
+                }
                 cell.tsdf_ = (cell.tsdf_*cell.weight_ + std::min(sdf,1.f)*weight)
                              / (cell.weight_+weight);
                 cell.weight_ += weight;
@@ -141,7 +150,7 @@ void integrateForeground(fusion::UniformTSDFVolume& volume, const Eigen::Matrix4
 // grid, a distant background reading cannot clear a block outside this band.
 void integrateSparse(fusion::ScalableTSDFVolume& grid, const Eigen::Matrix4d& extrinsic,
                      const Intrinsics& k, const o3::camera::PinholeCameraIntrinsic& lens,
-                     const o3::geometry::RGBDImage& image) {
+                     const o3::geometry::RGBDImage& image, bool preserveNear) {
     // Our float depths are already meters. Use scale 1 for block selection.
     const auto cloud = o3::geometry::PointCloud::CreateFromDepthImage(image.depth_, lens, extrinsic, 1., 4.1);
     const double side = grid.volume_unit_length_;
@@ -178,7 +187,7 @@ void integrateSparse(fusion::ScalableTSDFVolume& grid, const Eigen::Matrix4d& ex
         blocks.push_back(unit.volume_.get());
     }
     // Open3D uses the same lens correction for every colored block in a view.
-    const auto multiplier = image.color_.HasData()
+    const auto multiplier = image.color_.HasData() && !preserveNear
         ? o3::geometry::Image::CreateDepthToCameraDistanceMultiplierFloatImage(lens) : nullptr;
 #ifdef _OPENMP
 #pragma omp parallel for
@@ -187,7 +196,8 @@ void integrateSparse(fusion::ScalableTSDFVolume& grid, const Eigen::Matrix4d& ex
         if (multiplier)
             blocks[i]->IntegrateWithDepthToCameraDistanceMultiplier(image, lens, extrinsic, *multiplier);
         else
-            integrateForeground(*blocks[i], extrinsic, k, image.depth_);
+            integrateForeground(*blocks[i], extrinsic, k, image.depth_,
+                                image.color_.HasData() ? image.color_.data_.data() : nullptr);
     }
 }
 
@@ -280,7 +290,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
                  const std::string& photoFolder = {}) {
     const bool colored = !photoFolder.empty();
     const bool sparse = mode == FusionMode::Sparse;
-    const bool consensus = mode == FusionMode::Consensus || mode == FusionMode::PreserveNear || sparse;
+    const bool consensus = !colored && (mode == FusionMode::Consensus || mode == FusionMode::PreserveNear || sparse);
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open room capture");
     in.exceptions(std::ios::badbit | std::ios::failbit);
@@ -405,7 +415,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
         extrinsic.row(1) *= -1;
         extrinsic.col(2) *= -1;
         if (grid)
-            integrateSparse(*grid, extrinsic, k, lens, image);
+            integrateSparse(*grid, extrinsic, k, lens, image, mode == FusionMode::PreserveNear);
         else if (mode == FusionMode::PreserveNear)
             integrateForeground(*volume, extrinsic, k, image.depth_);
         else
@@ -491,7 +501,7 @@ void reconstruct(const std::string& path, const std::string& output, FusionMode 
 
 int main(int argc, char** argv) try {
     FusionMode mode = FusionMode::Standard;
-    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--sparse|--panorama|--rgb KEYFRAME_DIRECTORY] [--pivot] [--fine] [--min-depth-cm N] [--add-scan moving.room alignment.txt]... [--moving-min-depth-cm N] | --demo scan.room | --stationary-check clip.atlas new_folder [--compare-cleanup|--compare-truncation]";
+    const char* usage = "Usage: atlas_room scan.room model.obj [--consensus|--preserve-near|--sparse|--panorama|--rgb KEYFRAME_DIRECTORY [--preserve-near]] [--pivot] [--fine] [--min-depth-cm N] [--add-scan moving.room alignment.txt]... [--moving-min-depth-cm N] | --demo scan.room | --stationary-check clip.atlas new_folder [--compare-cleanup|--compare-truncation]";
     if (argc >= 2 && std::string(argv[1]) == "--stationary-check") {
         const bool compareCleanup = argc == 5 && std::string(argv[4]) == "--compare-cleanup";
         const bool compareTruncation = argc == 5 && std::string(argv[4]) == "--compare-truncation";
@@ -548,7 +558,8 @@ int main(int argc, char** argv) try {
         else if (flag == "--preserve-near" && mode == FusionMode::Standard) mode = FusionMode::PreserveNear;
         else throw std::invalid_argument(usage);
     }
-    if (!photoFolder.empty() && (mode != FusionMode::Standard || pivot || !additional.empty()))
+    if (!photoFolder.empty() && ((mode != FusionMode::Standard && mode != FusionMode::PreserveNear)
+                                 || pivot || !additional.empty()))
         throw std::invalid_argument("Use --rgb with a single keyframe scan and its full poses");
     if (movingMinDepthCm && additional.empty())
         throw std::invalid_argument("--moving-min-depth-cm requires --add-scan");
