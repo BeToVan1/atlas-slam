@@ -82,8 +82,23 @@ class RefineTests(unittest.TestCase):
         result = self.refine()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("First-to-last visual match absent", result.stdout)
+        self.assertIn("Loop matches retained: 0", result.stdout)
         last = camera_path(self.output, False)["poses"][-1]
         self.assertAlmostEqual(np.rad2deg(np.arctan2(last[2], last[10])), 110, delta=2)
+
+    def test_overshoot_with_blank_last_photo_uses_earlier_overlap(self):
+        record_cylinder(self.folder, 40)
+        # A valid return to the starting view precedes the final, unusable photo.
+        self.assertTrue(cv2.imwrite(str(self.folder / "color_39.png"),
+                                    np.zeros((200, 320), np.uint8)))
+        result = self.refine()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("First-to-last visual match absent", result.stdout)
+        self.assertRegex(result.stdout, r"Loop matches retained: [1-9]")
+        poses = np.array(camera_path(self.output, False)["poses"]).reshape(-1, 3, 4)
+        yaw = np.rad2deg(np.unwrap(np.arctan2(poses[:, 0, 2], poses[:, 2, 2])))
+        self.assertLess(abs(yaw[36] - 360), 1)
+        self.assertLess(abs(yaw[-1] - 390), 1)
 
     def test_no_visual_support_or_inconsistent_index(self):
         record_cylinder(self.folder, 3, blank=True)

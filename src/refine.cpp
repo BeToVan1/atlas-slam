@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <vector>
 
 namespace {
 namespace fs = std::filesystem;
@@ -60,7 +61,11 @@ reg::PoseGraph buildGraph(const fs::path& folder, std::size_t& stride) {
     atlas::KeyframePhotos photos(folder);
 
     reg::PoseGraph graph;
-    RgbdFrame first{}, previous{}, older{};
+    // A sweep may continue past the start or skip a view. Test nearby
+    // photos at both ends instead of relying on the very last photo.
+    constexpr int window = 5;
+    std::vector<RgbdFrame> opening;
+    RgbdFrame previous{}, older{};
     std::vector<std::uint16_t> mm(w * h);
     for (int i = 0; i < count; ++i) {
         const auto sequence = read<std::uint64_t>(file);
@@ -83,10 +88,19 @@ reg::PoseGraph buildGraph(const fs::path& folder, std::size_t& stride) {
             if (visual)
                 graph.edges_.emplace_back(i, j, visual->matrix(), Eigen::Matrix6d::Identity(), true);
         };
-        if (i == 0) first = current;
         if (i >= 1) connect(i - 1, previous);
         if (i >= 2) connect(i - 2, older);
-        if (i == count - 1 && i > 2) connect(0, first);
+        if (i >= count - window) {
+            for (int j = 0; j < static_cast<int>(opening.size()); ++j) {
+                if (i - j <= 2) continue;  // Already connected above.
+                const Pose3D delta = Pose3D(graph.nodes_[j].pose_).inverse() * pose;
+                const bool endpoints = j == 0 && i == count - 1;
+                if (endpoints || (i - j >= 10 && delta.translation().norm() < .5 &&
+                                  Eigen::AngleAxisd(delta.linear()).angle() < 25 * CV_PI / 180.))
+                    connect(j, opening[j]);
+            }
+        }
+        if (i < window) opening.push_back(current);
         older = std::move(previous);
         previous = std::move(current);
     }
@@ -130,8 +144,13 @@ int main(int argc, char** argv) try {
     std::cout << count << " poses, " << retained << "/" << matches << " visual edges retained\n";
     if (count > 3) {
         bool linked = false;
+        int closures = 0;
         for (const auto& edge : graph.edges_)
-            if (edge.source_node_id_ == int(count) - 1 && edge.target_node_id_ == 0) linked = true;
+            if (edge.source_node_id_ - edge.target_node_id_ > 2) {
+                ++closures;
+                if (edge.source_node_id_ == int(count) - 1 && edge.target_node_id_ == 0) linked = true;
+            }
+        std::cout << "Loop matches retained: " << closures << '\n';
         std::cout << "First-to-last visual match " << (linked ? "retained" : "absent") << '\n';
     }
 } catch (const std::exception& e) {
