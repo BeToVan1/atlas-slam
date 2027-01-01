@@ -25,6 +25,11 @@ class TextureTests(unittest.TestCase):
         scores = np.array([[1, 0], [0, .01], [0, 0]])
         np.testing.assert_array_equal(choose_photos(faces, scores), [0, 1, -1])
 
+    def test_shared_photo_wins_over_a_slightly_better_isolated_match(self):
+        faces = np.array([[0, 1, 2], [1, 2, 3], [2, 3, 4], [3, 4, 5]])
+        scores = np.array([[1, 0], [1, .1], [.9, 1], [1, .1]], np.float32)
+        np.testing.assert_array_equal(choose_photos(faces, scores), [0, 0, 0, 0])
+
     def test_two_photos_split_a_seam_without_changing_positions(self):
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d)

@@ -50,7 +50,11 @@ def reconstruct(folder, output, *, additional=(), fine=False, depth_fill=None, p
         except ImportError as error:
             raise ValueError("Depth completion requires opencv-python and scipy") from error
         completed = output / "estimated.room"
-        complete_scan(scan, folder, completed, depth_fill)
+        if depth_fill == "planes":
+            from plane_completion import complete_planes
+            complete_planes(scan, folder, completed, starts)
+        else:
+            complete_scan(scan, folder, completed, depth_fill)
         scan = completed
         print(f"Using estimated depths ({depth_fill}). Original measurements remain in refined.room.")
     if flat_patch:
@@ -86,8 +90,9 @@ if __name__ == "__main__":
     parser.add_argument("additional", type=Path, nargs="*",
                         help="Overlapping recordings to align into the first folder's coordinates")
     parser.add_argument("--fine", action="store_true", help="Use 1 cm voxels instead of 2 cm")
-    parser.add_argument("--depth-fill", choices=("careful", "wide"),
-                        help="Estimate nearby missing depths before fusion (requires SciPy and OpenCV)")
+    parser.add_argument("--depth-fill", choices=("careful", "wide", "planes"),
+                        help="Estimate missing depths. Planes also smooths supported flat regions "
+                             "on a separate copy (requires SciPy and OpenCV)")
     parser.add_argument("--no-open", action="store_true", help="Save without launching the viewer")
     parser.add_argument("--flat-patch", type=int, nargs=9,
                         metavar=("VIEW", "X1", "Y1", "X2", "Y2", "X3", "Y3", "X4", "Y4"),

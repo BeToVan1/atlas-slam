@@ -37,12 +37,24 @@ def choose_photos(faces, scores):
     neighbors = incidence @ incidence.T
     neighbors = neighbors.multiply(1 / np.asarray(neighbors.sum(axis=1))).tocsr()
     preference = scores
-    for _ in range(6):
+    for _ in range(10):
         preference = neighbors @ preference
-    # A popular photo still must be valid for this specific triangle.
+    # Let nearby faces vote for a common photo to reduce texture seams.
+    # Each face can only use photos that passed its own visibility check.
     valid = scores > 0
-    labels = np.argmax(preference * valid, axis=1)
-    labels[~valid.any(axis=1)] = -1
+    visible = valid.any(axis=1)
+    preference *= valid
+    preference /= np.maximum(preference.max(axis=1, keepdims=True), .001)
+    labels = np.argmax(preference, axis=1)
+    for _ in range(3):
+        votes = np.zeros_like(preference)
+        votes[np.arange(len(labels)), labels] = visible
+        support = neighbors @ votes
+        support *= 2.5
+        support += preference
+        support *= valid
+        labels = np.argmax(support, axis=1)
+    labels[~visible] = -1
     return labels
 
 
@@ -53,7 +65,9 @@ def texture_mesh(mesh, colors, scan, folder, indices=None):
     w, h = path["width"], path["height"]
     # Limit memory and fit coordinates in unsigned 16-bit sixteenths of a pixel.
     columns = min(6, 4096 // w)
-    capacity = min(24, columns * (4096 // h))
+    # Up to 60 views at 640 x 400. Bound each dense score table to 80 MiB.
+    budget = (80 * 1024**2) // (4 * max(1, len(faces)))
+    capacity = min(60, columns * (4096 // h), max(1, budget))
     poses = np.asarray(path["poses"]).reshape(-1, 3, 4)
     if indices is None:
         indices = np.linspace(0, len(poses)-1, min(len(poses), capacity), dtype=int)
@@ -71,7 +85,7 @@ def texture_mesh(mesh, colors, scan, folder, indices=None):
             mm = np.frombuffer(stream.read(2*w*h), "<u2").reshape(h, w)
             scores[:, k] = photo_scores(centers, poses[i], path["lens"], mm)
     # Favor a small set of key views. Use intermediate shots where they fit better.
-    scores[:, 1::2] *= .55
+    scores[:, 1::2] *= .75
     labels = choose_photos(faces, scores)
 
     atlas = np.zeros((rows*h, columns*w, 3), dtype=np.uint8)
