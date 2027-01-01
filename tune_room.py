@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from depth_completion import complete_scan
+from depth_consistency import RULES, compare_sweeps
 from multi_scan import read_scan
 from plane_completion import complete_planes
 from room_scan import BIN
@@ -124,6 +125,10 @@ def depths(source, starts, work, method):
             confirm_views(depths(source, starts, work, "planes"), starts, dest)
         elif method == "median":
             smooth_depth(depths(source, starts, work, "planes"), dest)
+        elif method in RULES:
+            stats = compare_sweeps(measured, depths(source, starts, work, "median"),
+                                   starts, {method: dest})
+            (work / "depth_votes.json").write_text(json.dumps(stats, indent=2))
         else:
             raise ValueError("Unknown depth mode")
     return dest
@@ -136,7 +141,7 @@ MODES = {"current": ("planes", True), "standard": ("planes", False),
 
 
 def fuse(source, starts, work, mode):
-    method, near = MODES[mode]
+    method, near = (mode, True) if mode in RULES else MODES[mode]
     scan = depths(source, starts, work, method)
     obj = work / (mode + ".obj")
     command = [BIN / "atlas_room.exe", scan, obj, "--rgb", source, "--min-depth-cm", "45"]
@@ -240,12 +245,13 @@ def build_candidate(source, starts, work, mode):
     return dict(xyz=mapped[0], normals=mapped[1], faces=mapped[2], colors=rgb, uv=uv, atlas=atlas)
 
 
-def select(source, groups, builder):
+def select(source, groups, builder, cross_scan=False):
     results = {}
-    for mode in MODES:
+    for mode in (["median", *RULES] if cross_scan else MODES):
         print("Evaluating", mode, flush=True)
         mesh = builder(mode)
-        scores = evaluate(source, mesh, groups["select"], ["photos", "fused"])
+        styles = ["photos"] if cross_scan else ["photos", "fused"]
+        scores = evaluate(source, mesh, groups["select"], styles)
         for style, record in scores.items():
             results[mode + "_" + style] = record
             print(mode, style, record["mean"], flush=True)
@@ -257,10 +263,10 @@ def select(source, groups, builder):
 BASELINE = "current_photos"
 
 
-def check(source, groups, winner, builder, output):
+def check(source, groups, winner, builder, output, baseline=BASELINE):
     # Freeze the choice before reading check views. Only compare against baseline.
     checks = {}
-    for name in dict.fromkeys([BASELINE, winner]):
+    for name in dict.fromkeys([baseline, winner]):
         mode, style = name.split("_")
         preview = output / name
         preview.mkdir()
@@ -279,16 +285,25 @@ def rebuild(source, starts, winner, output):
                  scan_starts=starts, room=True, texture=texture)
 
 
-def tune(source, output):
+def tune(source, output, cross_scan=False):
     """Accept a completed multi-scan color_room output with original aligned photos."""
     if not shutil.which("node"):
         raise ValueError("Install Node.js for the camera renderer")
     starts, groups = inputs(source)
+    if cross_scan and len(starts) < 2:
+        raise ValueError("Cross-scan tuning needs at least two sweeps")
     output.mkdir()
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         work = Path(tmp)
         train = work / "train"
         cuts = subset(source, train, starts, groups["build"])
+        report = dict(groups=groups)
+        if cross_scan:
+            # Use only the build split for both the original and the voting cameras.
+            targets = {rule: work / (rule + ".room") for rule in RULES}
+            report["build_votes"] = compare_sweeps(train / "refined.room",
+                                                    depths(train, cuts, work, "median"),
+                                                    cuts, targets)
 
         def builder(mode):
             cache = work / (mode + ".npz")
@@ -299,12 +314,13 @@ def tune(source, output):
             with np.load(cache) as saved:
                 return dict(saved)
 
-        results, winner = select(source, groups, builder)
+        results, winner = select(source, groups, builder, cross_scan)
         print("Selected", winner, flush=True)
-        checks = check(source, groups, winner, builder, output)
+        baseline = "median_photos" if cross_scan else BASELINE
+        checks = check(source, groups, winner, builder, output, baseline)
         for name, record in checks.items():
             print("Check", name, record["mean"], flush=True)
-    report = dict(groups=groups, selection=results, winner=winner, check=checks)
+    report.update(selection=results, winner=winner, check=checks)
     (output / "scores.json").write_text(json.dumps(report, indent=2, allow_nan=False))
     rebuild(source, starts, winner, output)
     print("Viewer", output / "viewer.html")
@@ -315,8 +331,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="Aligned multi-scan model folder from color_room.py")
     parser.add_argument("output", type=Path, help="New folder for the scores and rebuilt model")
+    parser.add_argument("--cross-scan", action="store_true",
+                        help="Compare depth agreement rules with the median-filtered photo model")
     args = parser.parse_args()
     try:
-        tune(args.source, args.output)
+        tune(args.source, args.output, args.cross_scan)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
