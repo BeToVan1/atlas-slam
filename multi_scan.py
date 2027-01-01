@@ -22,14 +22,16 @@ def read_scan(path):
     return np.memmap(path, dtype=dtype, mode="r", offset=44), info["lens"]
 
 
-def features(folder, frames, lens):
+def features(folder, frames, lens, indices=None):
     """Lift distinctive pixels into the local coordinates of this recording."""
     fx, fy, cx, cy = lens
     sift = cv2.SIFT_create(nfeatures=1100, contrastThreshold=.02)
     contrast = cv2.createCLAHE(clipLimit=2.)
     views = {}
     # Bound the matching work for long sweeps. Fusion still gets every frame.
-    for i in np.linspace(0, len(frames)-1, min(40, len(frames)), dtype=int):
+    if indices is None:
+        indices = np.linspace(0, len(frames)-1, min(40, len(frames)), dtype=int)
+    for i in indices:
         photo = cv2.imread(str(folder / f"color_{i}.png"), cv2.IMREAD_GRAYSCALE)
         mm = frames[i]["mm"]
         if photo is None or photo.shape != mm.shape:
