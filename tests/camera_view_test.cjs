@@ -6,6 +6,19 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'camera_view.js'), 'utf8');
 
+test('offline scoring reads inverse depth and clears it between poses', () => {
+  const {cameraRasterizer} = require('../camera_view.js');
+  const render = cameraRasterizer({width:16, height:16, lens:[6,6,8,8]},
+    [-2,-2,-2, 2,-2,-2, 0,2,-2], [0,0,1, 0,0,1, 0,0,1],
+    [0,1,2], [255,0,0, 255,0,0, 255,0,0]);
+  const center = 8*16 + 8;
+  const frame = render([1,0,0,0, 0,1,0,0, 0,0,1,0]);
+  assert.equal(frame.depth[center], .5);
+  assert.equal(frame.color[center*3], 255);
+  const behind = render([1,0,0,0, 0,1,0,0, 0,0,1,3]);
+  assert.equal(behind.depth[center], 0);
+});
+
 test('only closer neighbors darken a pixel', () => {
   const viewer = {};
   vm.runInNewContext(source, viewer);

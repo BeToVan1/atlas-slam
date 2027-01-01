@@ -57,21 +57,7 @@ function start(){
   texture.uv=decode(texture.uv,Uint16Array);
   texture.pixels=decode(texture.pixels,Uint8Array);
   // Same bilinear photo sampling for the recorded views and CPU orbit renderer.
-  texture.sample=(dst,offset,a,b,c,u,v,r)=>{
-   const {uv,pixels,width}=texture;
-   a*=2;b*=2;c*=2;
-   if(!texture.enabled||!uv[a])return false;
-   const x=(u*uv[a]+v*uv[b]+r*uv[c])/16;
-   const y=(u*uv[a+1]+v*uv[b+1]+r*uv[c+1])/16;
-   const i=Math.floor(x),j=Math.floor(y),dx=x-i,dy=y-j;
-   const top=3*(j*width+i),bottom=top+3*width;
-   for(let k=0;k<3;k++){
-    const first=(1-dx)*pixels[top+k]+dx*pixels[top+3+k];
-    const last=(1-dx)*pixels[bottom+k]+dx*pixels[bottom+3+k];
-    dst[offset+k]=(1-dy)*first+dy*last;
-   }
-   return true;
-  };
+  attachSampler(texture);
   byId('detail').hidden=false;
  }
  let useRgb=rgb.length>0;

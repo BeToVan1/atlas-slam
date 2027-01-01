@@ -139,7 +139,9 @@ def write_viewer(mesh, output, *, colors=None, first_counts=None, view_count=2, 
     if scan_starts is not None:
         path["starts"] = scan_starts
     page = page.replace("@PATH@", json.dumps(path, allow_nan=False, separators=(",", ":")))
-    script = Path(__file__).with_name("camera_view.js").read_text(encoding="utf-8") if scan else ""
+    script = ""
+    if scan or texture is not None:
+        script = Path(__file__).with_name("camera_view.js").read_text(encoding="utf-8")
     page = page.replace("@CAMERA_VIEW@", script)
     if room:
         label = "SIMULATED ROOM" if simulated else "ROOM SCAN"

@@ -26,35 +26,35 @@ function reliefLight(depth, w, h, x, y, samples) {
   return Math.exp(-2.2*shadow/samples.length);
 }
 
-// Project the saved triangles from a recorded pose. The viewer contains no
-// depth frames, so any holes in the mesh remain visible along the path.
-function setupCamera(path, world, normals, faces, orbitMode, rgb, texture=null) {
-  const view = byId('perspective'), slider = byId('position');
-  const ctx = view.getContext('2d');
-  const w = view.width = path.width, h = view.height = path.height;
+// Share the same photo interpolation and triangle projection with offline scoring.
+function attachSampler(texture) {
+  texture.sample=(dst,offset,a,b,c,u,v,r)=>{
+   const {uv,pixels,width}=texture;
+   a*=2;b*=2;c*=2;
+   if(!texture.enabled||!uv[a])return false;
+   const x=(u*uv[a]+v*uv[b]+r*uv[c])/16;
+   const y=(u*uv[a+1]+v*uv[b+1]+r*uv[c+1])/16;
+   const i=Math.floor(x),j=Math.floor(y),dx=x-i,dy=y-j;
+   const top=3*(j*width+i),bottom=top+3*width;
+   for(let k=0;k<3;k++){
+    const first=(1-dx)*pixels[top+k]+dx*pixels[top+3+k];
+    const last=(1-dx)*pixels[bottom+k]+dx*pixels[bottom+3+k];
+    dst[offset+k]=(1-dy)*first+dy*last;
+   }
+   return true;
+  };
+}
+
+function cameraRasterizer(path, world, normals, faces, rgb, texture=null) {
+  const {width:w,height:h} = path;
   const [fx,fy,cx,cy] = path.lens;
   const screen = new Float32Array(world.length);
   const light = new Float32Array(world.length/3);
   const depth = new Float32Array(w*h);
   const brightness = new Float32Array(w*h);
   const color = rgb?.length ? new Uint8ClampedArray(w*h*3) : null;
-  const relief = byId('relief'), samples = reliefSamples(w);
-  let useRelief = false;
-  const image = ctx.createImageData(w,h);
-  const button = byId('camera'), hint = byId('hint'), legend = byId('legend');
-  const orbitHint = hint.textContent, orbitLegend = legend.textContent;
-  slider.max = path.poses.length;
-  slider.value = Math.ceil(path.poses.length/2);
-
-  function renderPose() {
-    const m = path.poses[Number(slider.value)-1];
-    let scan = '';
-    if (path.starts) {
-      // The slider starts at 1, but the array of camera poses starts at 0.
-      const index = path.starts.findLastIndex(start => start <= Number(slider.value) - 1);
-      scan = (index < 26 ? String.fromCharCode(65 + index) : 'Scan ' + (index + 1)) + '  ';
-    }
-    byId('frame').textContent = scan+slider.value+' / '+path.poses.length;
+  // Buffers are reused. Zero inverse depth marks a hole, regardless of color.
+  return function render(m) {
     depth.fill(0);
     for (let i=0; i<world.length; i+=3) {
       // OBJ forward is -Z. Convert to ATLAS and apply R transpose * (point - t).
@@ -95,6 +95,38 @@ function setupCamera(path, world, normals, faces, orbitMode, rgb, texture=null) 
         }
       }
     }
+    return {depth, brightness, color};
+  };
+}
+
+if (typeof module !== 'undefined') module.exports = {cameraRasterizer, attachSampler};
+
+// Project the saved triangles from a recorded pose. The viewer contains no
+// depth frames, so any holes in the mesh remain visible along the path.
+function setupCamera(path, world, normals, faces, orbitMode, rgb, texture=null) {
+  const view = byId('perspective'), slider = byId('position');
+  const ctx = view.getContext('2d');
+  const w = view.width = path.width, h = view.height = path.height;
+  const render = cameraRasterizer(path, world, normals, faces, rgb, texture);
+  let depth, brightness, color;
+  const relief = byId('relief'), samples = reliefSamples(w);
+  let useRelief = false;
+  const image = ctx.createImageData(w,h);
+  const button = byId('camera'), hint = byId('hint'), legend = byId('legend');
+  const orbitHint = hint.textContent, orbitLegend = legend.textContent;
+  slider.max = path.poses.length;
+  slider.value = Math.ceil(path.poses.length/2);
+
+  function renderPose() {
+    const m = path.poses[Number(slider.value)-1];
+    let scan = '';
+    if (path.starts) {
+      // The slider starts at 1, but the array of camera poses starts at 0.
+      const index = path.starts.findLastIndex(start => start <= Number(slider.value) - 1);
+      scan = (index < 26 ? String.fromCharCode(65 + index) : 'Scan ' + (index + 1)) + '  ';
+    }
+    byId('frame').textContent = scan+slider.value+' / '+path.poses.length;
+    ({depth, brightness, color} = render(m));
     paintCamera();
   }
 
@@ -161,5 +193,5 @@ function setupCamera(path, world, normals, faces, orbitMode, rgb, texture=null) 
   byId('solid').onclick=()=>select(false);
   byId('points').onclick=()=>select(false,true);
   slider.oninput=renderPose;
-  select(Boolean(color) || path.pivot);
+  select(Boolean(rgb?.length) || path.pivot);
 }
