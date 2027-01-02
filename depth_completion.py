@@ -59,10 +59,15 @@ def _propagate(depth, weight, photo):
     return evidence, mean, spread
 
 
+# Maximum distance to a supported cell in pixels, and relative depth spread.
+LIMITS = {"careful": (40, .04), "wide": (52, .065),
+          "farther": (80, .065), "extended": (80, .09)}
+
+
 def fill_depth(mm, photo, mode="careful", min_mm=450):
     """Return a copy. Only zero pixels near consistent observations can change."""
-    if mode not in ("careful", "wide"):
-        raise ValueError("Choose careful or wide depth completion")
+    if mode not in LIMITS:
+        raise ValueError("Unknown depth completion mode")
     h, w = mm.shape
     if photo is None or photo.shape != (h, w, 3):
         raise ValueError("Expected a color image aligned with the depth frame")
@@ -74,7 +79,7 @@ def fill_depth(mm, photo, mode="careful", min_mm=450):
     if not weight.any() or not (mm == 0).any():
         return result
     evidence, mean, spread = _propagate(depth, weight, photo)
-    radius, tolerance = (40, .04) if mode == "careful" else (52, .065)
+    radius, tolerance = LIMITS[mode]
     distance = 4 * cv2.distanceTransform((weight == 0).astype(np.uint8), cv2.DIST_L2, 5)
     reliable = (evidence > .7) & (distance <= radius) & (spread < .03 + tolerance*mean)
     # Resizing two individually reliable cells can blend a foreground edge with

@@ -58,16 +58,21 @@ def choose_photos(faces, scores):
     return labels
 
 
+def texture_capacity(face_count, w, h):
+    # Limit memory and fit coordinates in unsigned 16-bit sixteenths of a pixel.
+    columns = min(6, 4096 // w)
+    # Up to 60 views at 640 x 400. Bound each dense score table to 80 MiB.
+    budget = (80 * 1024**2) // (4 * max(1, face_count))
+    return min(60, columns * (4096 // h), max(1, budget))
+
+
 def texture_mesh(mesh, colors, scan, folder, indices=None):
     """Keep each triangle fixed and give its three corners coordinates in one photo."""
     xyz, normals, faces = mesh
     path = camera_path(scan)
     w, h = path["width"], path["height"]
-    # Limit memory and fit coordinates in unsigned 16-bit sixteenths of a pixel.
     columns = min(6, 4096 // w)
-    # Up to 60 views at 640 x 400. Bound each dense score table to 80 MiB.
-    budget = (80 * 1024**2) // (4 * max(1, len(faces)))
-    capacity = min(60, columns * (4096 // h), max(1, budget))
+    capacity = texture_capacity(len(faces), w, h)
     poses = np.asarray(path["poses"]).reshape(-1, 3, 4)
     if indices is None:
         indices = np.linspace(0, len(poses)-1, min(len(poses), capacity), dtype=int)

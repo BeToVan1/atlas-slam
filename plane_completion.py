@@ -147,7 +147,7 @@ def apply_plane(mask, model, quality, rays, pose, target, lens, mm, result, prio
     priority[y[use], x[use]] = score
 
 
-def complete_planes(measured, photos, dest, starts=None):
+def complete_planes(measured, photos, dest, starts=None, fill_mode="wide"):
     """Stream a separate estimate. Only original measurements can confirm planes."""
     frames, lens = read_scan(measured)
     h, w = frames["mm"].shape[1:]
@@ -176,7 +176,7 @@ def complete_planes(measured, photos, dest, starts=None):
                     for j in neighbors:
                         if j not in pending:
                             photo = cv2.imread(str(photos / f"color_{j}.png"))
-                            result = fill_depth(frames[j]["mm"], photo, "wide")
+                            result = fill_depth(frames[j]["mm"], photo, fill_mode)
                             pending[j] = photo, result, np.zeros((h, w), np.float32)
                     points = samples(cloud, neighbors, frames[i], lens)
                     for patch in planes(frames[i]["mm"], pending[i][0], rays, points, i):
