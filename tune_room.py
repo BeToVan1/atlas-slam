@@ -140,13 +140,15 @@ MODES = {"current": ("planes", True), "standard": ("planes", False),
          "confirmed": ("confirmed", True)}
 
 
-def fuse(source, starts, work, mode):
+def fuse(source, starts, work, mode, *, fine=False):
     method, near = (mode, True) if mode in RULES else MODES[mode]
     scan = depths(source, starts, work, method)
-    obj = work / (mode + ".obj")
+    obj = work / (mode + ("_fine.obj" if fine else ".obj"))
     command = [BIN / "atlas_room.exe", scan, obj, "--rgb", source, "--min-depth-cm", "45"]
     if near:
         command.append("--preserve-near")
+    if fine:
+        command.append("--fine")
     subprocess.run(command, check=True, env=dict(os.environ, OMP_NUM_THREADS="4"))
     return scan, read_obj(obj, with_colors=True)
 
@@ -274,12 +276,18 @@ def check(source, groups, winner, builder, output, baseline=BASELINE):
     return checks
 
 
-def rebuild(source, starts, winner, output):
+def rebuild(source, starts, winner, output, *, fine=False, texture_views=None, table_mib=80):
     mode, style = winner.split("_")
-    scan, (mesh, colors) = fuse(source, starts, output, mode)
+    scan, (mesh, colors) = fuse(source, starts, output, mode, fine=fine)
     texture = None
     if style == "photos":
-        mesh, colors, uv, atlas = texture_mesh(mesh, colors, scan, source)
+        indices = None
+        if texture_views is not None:
+            count = len(camera_path(scan)["poses"])
+            if not 1 <= texture_views <= count:
+                raise ValueError("Texture view count must be between 1 and the number of poses")
+            indices = np.linspace(0, count-1, texture_views, dtype=int)
+        mesh, colors, uv, atlas = texture_mesh(mesh, colors, scan, source, indices, table_mib=table_mib)
         texture = uv, atlas
     write_viewer(mesh, output / "viewer.html", colors=colors, scan=scan,
                  scan_starts=starts, room=True, texture=texture)

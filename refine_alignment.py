@@ -57,8 +57,10 @@ def project_pixels(offsets, rotations, lens):
     return np.column_stack((cx + fx*x/forward, cy - fy*y/forward)), z
 
 
-def refine_poses(poses, starts, rows, *, lens=None):
+def refine_poses(poses, starts, rows, *, lens=None, max_evaluations=25):
     """Fit per-view corrections, keeping each sweep continuous and view zero fixed."""
+    if max_evaluations < 1:
+        raise ValueError("The evaluation limit must be positive")
     count = len(poses)
     # Only consider local matches. RANSAC has already placed the scans.
     rows = rows[np.linalg.norm(rows[:, 2:5] - rows[:, 5:], axis=1) < .20]
@@ -116,11 +118,11 @@ def refine_poses(poses, starts, rows, *, lens=None):
         return np.concatenate((errors.ravel(), (scale * step * [6, 6, 6, 12, 12, 12]).ravel(),
                                (scale * change[1:] * [.5, .5, .5, 1, 1, 1]).ravel()))
 
-    # Reduce the influence of bad matches above 15 mm or 2 pixels. The solver is allowed
-    # a fixed budget of 25 evaluations, so check the actual improvement below.
+    # Reduce the influence of bad matches above 15 mm or 2 pixels. The solver
+    # can hit its evaluation limit, so check the actual improvement below.
     result = least_squares(residual, np.zeros(6*(count-1)),
                            jac_sparsity=dependencies(count, a, b, adjacent, components),
-                           loss="soft_l1", f_scale=2. if pixels else .015, max_nfev=25)
+                           loss="soft_l1", f_scale=2. if pixels else .015, max_nfev=max_evaluations)
     change, origin, rotations = unpack(result.x)
     distance = np.linalg.norm(change[:, :3], axis=1)
     angle = np.rad2deg(np.linalg.norm(change[:, 3:], axis=1))
@@ -142,7 +144,8 @@ def refine_poses(poses, starts, rows, *, lens=None):
     if not np.isfinite(after) or after >= before:
         raise ValueError("No improvement in matched features. Keep the original poses")
     stats = dict(matches=len(a), max_shift_m=float(distance.max()), max_degrees=float(angle.max()),
-                 evaluations=result.nfev, converged=result.success)
+                 evaluations=result.nfev, max_evaluations=max_evaluations,
+                 converged=result.success, termination=result.message)
     if pixels:
         stats.update(before_px=before, after_px=after)
     else:
@@ -169,11 +172,12 @@ def save_poses(source, output, frames, updated, stats):
     (output / "alignment.json").write_text(json.dumps(report, indent=2, allow_nan=False))
 
 
-def refine(source, output, *, reprojection=False):
+def refine(source, output, *, reprojection=False, max_evaluations=25):
     starts, groups = inputs(source)
     frames, lens = read_scan(source / "refined.room")
     matches = cross_matches(source, frames, lens, starts, groups["build"])
-    poses, stats = refine_poses(frames["pose"], starts, matches, lens=lens if reprojection else None)
+    poses, stats = refine_poses(frames["pose"], starts, matches, lens=lens if reprojection else None,
+                                max_evaluations=max_evaluations)
     save_poses(source, output, frames, poses, stats)
     return stats
 
@@ -185,16 +189,28 @@ if __name__ == "__main__":
     parser.add_argument("--reprojection", action="store_true",
                         help="Refine already aligned poses in pixels and use extended depth filling and blending")
     parser.add_argument("--poses-only", action="store_true", help="Skip rebuilding the viewer")
+    parser.add_argument("--max-evaluations", type=int, default=25,
+                        help="Maximum solver evaluations, with early stopping on convergence (default 25)")
+    parser.add_argument("--fine", action="store_true", help="Fuse 1 cm voxels instead of 2 cm")
+    parser.add_argument("--texture-views", type=int, help="Select this many evenly spaced texture photos")
+    parser.add_argument("--table-mib", type=int, default=80,
+                        help="Memory budget per texture score table in MiB. Several tables coexist")
     args = parser.parse_args()
+    if args.max_evaluations < 1:
+        parser.error("--max-evaluations must be positive")
+    if args.table_mib < 1 or (args.texture_views is not None and args.texture_views < 1):
+        parser.error("Texture options must be positive")
     try:
-        print("Alignment", refine(args.source, args.output, reprojection=args.reprojection), flush=True)
+        print("Alignment", refine(args.source, args.output, reprojection=args.reprojection,
+                                  max_evaluations=args.max_evaluations), flush=True)
         if not args.poses_only:
             starts, _ = inputs(args.output)
             if args.reprojection:
                 complete_planes(args.output / "refined.room", args.output, args.output / "planes.room",
                                 starts, fill_mode="extended")
             mode = "blend_photos" if args.reprojection else "median_photos"
-            rebuild(args.output, starts, mode, args.output)
+            rebuild(args.output, starts, mode, args.output, fine=args.fine,
+                    texture_views=args.texture_views, table_mib=args.table_mib)
             print("Viewer", args.output / "viewer.html")
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))

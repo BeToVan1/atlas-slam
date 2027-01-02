@@ -60,7 +60,16 @@ class AlignmentTests(unittest.TestCase):
         np.testing.assert_allclose(fixed[3:, 0, 3], 0, atol=.005)
         np.testing.assert_allclose(np.linalg.det(fixed[:, :, :3]), 1, atol=1e-8)
         self.assertEqual(stats["matches"], 125)
+        self.assertEqual(stats["max_evaluations"], 25)
         self.assertLess(stats["after_m"], .002)
+
+    def test_custom_budget_and_early_stop(self):
+        with self.assertRaisesRegex(ValueError, "positive"):
+            refine_poses(self.poses, [0, 3], self.rows, max_evaluations=0)
+        _, stats = refine_poses(self.poses, [0, 3], self.rows, max_evaluations=100)
+        self.assertEqual(stats["max_evaluations"], 100)
+        self.assertTrue(stats["converged"])
+        self.assertLess(stats["evaluations"], 100)
 
     def test_declines_too_few_or_already_aligned_matches(self):
         with self.assertRaisesRegex(ValueError, "Not enough"):

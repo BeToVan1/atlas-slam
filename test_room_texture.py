@@ -6,11 +6,17 @@ import unittest
 import cv2
 import numpy as np
 
-from room_texture import choose_photos, photo_scores, texture_mesh
+from room_texture import choose_photos, photo_scores, texture_capacity, texture_mesh
 from surface_view import write_viewer
 
 
 class TextureTests(unittest.TestCase):
+    def test_fine_mesh_requires_larger_tables_to_keep_the_same_photo_count(self):
+        self.assertEqual(texture_capacity(2_800_000, 640, 400), 7)
+        self.assertGreaterEqual(texture_capacity(2_800_000, 640, 400, table_mib=512), 42)
+        with self.assertRaises(ValueError):
+            texture_capacity(1000, 640, 400, table_mib=0)
+
     def test_occlusions_and_missing_depth(self):
         pose = np.eye(4)[:3]
         mm = np.full((32, 32), 2000, np.uint16)
